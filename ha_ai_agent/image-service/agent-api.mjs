@@ -14,6 +14,7 @@ const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || '/data/uploads');
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_WRITE_BYTES = 1024 * 1024;
 const MAX_TOOL_OUTPUT = 32 * 1024;
+const MAX_TOOL_MESSAGE = 48 * 1024;
 const MODEL_CACHE_MS = 10 * 60 * 1000;
 const MAX_TOOL_CALLS_PER_TURN = 8;
 const pendingApprovals = new Map();
@@ -182,6 +183,41 @@ function trimOutput(value) {
     return Buffer.from(text, 'utf8').subarray(0, MAX_TOOL_OUTPUT).toString('utf8') + '\n[output truncated]';
 }
 
+function truncateBytes(text, limit) {
+    const buffer = Buffer.from(text, 'utf8');
+    if (buffer.length <= limit) return text;
+    return buffer.subarray(0, limit).toString('utf8') +
+        '\n[truncated — ' + (buffer.length - limit) + ' more bytes not shown]';
+}
+
+function mapStrings(value, fn, depth = 0) {
+    if (depth > 6) return '[nested value omitted]';
+    if (typeof value === 'string') return fn(value);
+    if (Array.isArray(value)) return value.slice(0, 500).map((item) => mapStrings(item, fn, depth + 1));
+    if (value && typeof value === 'object') {
+        const out = {};
+        for (const [key, item] of Object.entries(value)) out[key] = mapStrings(item, fn, depth + 1);
+        return out;
+    }
+    return value;
+}
+
+// Keep every tool result inside what normalizeMessages accepts, so a large file read
+// or command output cannot fail the whole conversation on the next turn.
+function boundToolResult(result) {
+    const fits = (value) => {
+        try { return Buffer.byteLength(JSON.stringify(value), 'utf8') <= MAX_TOOL_MESSAGE; }
+        catch { return false; }
+    };
+    if (fits(result)) return result;
+    for (let cap = 32 * 1024; cap >= 512; cap = Math.floor(cap / 2)) {
+        const candidate = mapStrings(result, (text) => truncateBytes(text, cap));
+        if (fits(candidate)) return candidate;
+    }
+    const minimal = mapStrings(result, (text) => truncateBytes(text, 256));
+    return fits(minimal) ? minimal : { ok: false, error: 'Tool result was too large to return' };
+}
+
 function isInside(root, target) {
     const relative = path.relative(root, target);
     return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
@@ -276,11 +312,16 @@ function normalizeMessages(value) {
             return normalized;
         }
         if (message.role === 'tool') {
-            if (typeof message.content !== 'string' || message.content.length > 50000) throw new Error('Invalid tool result');
+            if (typeof message.content !== 'string') throw new Error('Invalid tool result');
+            // Truncate rather than reject: an oversized result already stored in the
+            // browser would otherwise make the conversation impossible to continue.
+            const content = message.content.length > MAX_TOOL_MESSAGE
+                ? message.content.slice(0, MAX_TOOL_MESSAGE) + '\n[truncated]'
+                : message.content;
             return {
                 role: 'tool',
                 tool_call_id: String(message.tool_call_id || '').slice(0, 200),
-                content: message.content
+                content
             };
         }
         throw new Error('Unsupported conversation role');
@@ -477,7 +518,7 @@ function register(app) {
             }
         }
         try {
-            res.json(await runTool(name, args));
+            res.json(boundToolResult(await runTool(name, args)));
         } catch (error) {
             res.status(400).json({ ok: false, error: error.message });
         }
