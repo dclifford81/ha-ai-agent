@@ -404,7 +404,7 @@ button.delete:hover{background:#4a292d}
     </span>
     <span class="brand-text">
       <h1>Home Assistant AI Agent</h1>
-      <span class="version-badge">v1.1.12</span>
+      <span class="version-badge">v1.1.13</span>
     </span>
   </div>
   <div class="session-bar">
@@ -804,8 +804,14 @@ async function executeTool(call) {
         return { ok: false, error: error.message };
     }
 }
+const MAX_TOOL_ROUNDS = 25;
+// Repeating one of these with the same arguments cannot return anything new, so it
+// only spends the round budget. The set is cleared whenever anything else runs.
+const READ_ONLY_TOOLS = ['list_files', 'read_file', 'check_ha_config'];
+
 async function runAgent() {
-    for (let round = 0; round < 8; round++) {
+    const seen = new Set();
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         const data = await postJson(endpoint('chat'), {
             model: selectedModelId,
             messages: conversation
@@ -815,6 +821,21 @@ async function runAgent() {
         if (assistant.content) showMessage('assistant', assistant.content);
         const calls = Array.isArray(assistant.tool_calls) ? assistant.tool_calls : [];
         if (!calls.length) return;
+
+        const repeated = calls.find((call) => {
+            const name = call.function?.name || '';
+            if (!READ_ONLY_TOOLS.includes(name)) return false;
+            const key = name + '|' + (call.function?.arguments || '');
+            if (seen.has(key)) return true;
+            seen.add(key);
+            return false;
+        });
+        if (repeated) {
+            showMessage('system', 'The model asked for the same ' + (repeated.function?.name || 'tool') +
+                ' twice with identical arguments, so I stopped rather than spend the remaining rounds on it. Send a follow-up telling it what to do next.');
+            return;
+        }
+
         for (const call of calls) {
             const result = await executeTool(call);
             conversation.push({
@@ -824,8 +845,12 @@ async function runAgent() {
             });
             showToolResult(call.function?.name || 'tool', result);
         }
+        // Anything that is not a plain file read may have changed state, so the same
+        // read is worth allowing again after it.
+        if (calls.some((call) => !READ_ONLY_TOOLS.includes(call.function?.name || ''))) seen.clear();
     }
-    showMessage('system', 'Stopped after eight tool rounds. Send a follow-up to continue.');
+    showMessage('system', 'Stopped after ' + MAX_TOOL_ROUNDS +
+        ' tool rounds without a final answer. The work so far is above - send a follow-up to continue.');
 }
 async function sendMessage() {
     const text = promptEl.value.trim();

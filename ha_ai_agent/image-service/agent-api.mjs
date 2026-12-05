@@ -119,9 +119,13 @@ async function buildToolDefinitions() {
 
 const SYSTEM_PROMPT = [
     'You are the Home Assistant configuration assistant in a custom Home Assistant add-on.',
-    'Help the user understand, inspect, and improve files in /config.',
-    'Use list_files and read_file to inspect before proposing edits. Use write_file for edits and check_ha_config to validate Home Assistant YAML.',
-    'The UI asks the user to approve every write_file and run_command call. Do not claim a change or command ran until its tool result confirms it.',
+    'Help the user understand, inspect, and improve their Home Assistant setup.',
+    'Tools named mcp_* come from connected Home Assistant MCP servers. When any are available, prefer them for work that touches Home Assistant entities, automations, scripts, scenes, helpers or dashboards: they change Home Assistant through its own API and validate as they go, which is safer and more reliable than editing YAML by hand.',
+    'Use list_files and read_file to inspect /config, and write_file plus check_ha_config when a change genuinely belongs in a file.',
+    'Inspect before you edit, but never repeat a call you have already made with the same arguments - the answer will not change. Do not list a directory you have already listed.',
+    'Finish the task in one turn: once you have enough information, make the change, then report what you did. Do not describe a plan and stop.',
+    'run_command is for shell work in the add-on container, not for editing Home Assistant configuration.',
+    'The UI asks the user to approve every write_file and run_command call unless auto-approve is on. Do not claim a change or command ran until its tool result confirms it.',
     'Keep changes focused. Do not read or request secrets, credentials, private keys, or .storage data.',
     'Uploaded files are available under /data/uploads. read_file can inspect supported text files there.',
     'Explain important changes and validation results briefly.'
@@ -440,7 +444,16 @@ async function runTool(name, args) {
 
 function register(app) {
     app.get('/api/agent/status', (req, res) => {
-        res.json({ configured: Boolean(API_KEY), defaultModel: process.env.OPENROUTER_MODEL || '', autoApprove: AUTO_APPROVE });
+        res.json({
+            configured: Boolean(API_KEY),
+            defaultModel: process.env.OPENROUTER_MODEL || '',
+            autoApprove: AUTO_APPROVE,
+            mcp: {
+                configured: MCP_SERVERS.length,
+                loaded: Array.from(mcpSessions.values()).filter((s) => s.loaded).length,
+                tools: mcpToolRegistry.size
+            }
+        });
     });
 
     app.get('/api/agent/models', async (req, res) => {
