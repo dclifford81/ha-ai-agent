@@ -23,3 +23,18 @@ configuration:
       commands in the app container as root without asking, so only turn this on
       if you accept that. The chat shows a warning banner while it is on. Turn it
       back off here and restart the app to restore the prompts.
+  mcp_servers:
+    name: MCP servers
+    description: >-
+      One entry per MCP server. A plain URL is enough for most, for example
+      http://192.168.1.180:8123/api/webhook/mcp_your_webhook_id
+
+      For a server that needs its own Authorization header - Home Assistant's
+      built-in endpoint at /api/mcp, for instance - use the object form instead:
+
+      {"url": "http://192.168.1.180:8123/api/mcp", "headers": {"Authorization": "Bearer YOUR_LONG_LIVED_TOKEN"}}
+
+      Get the token in Home Assistant under your profile, then Security, then
+      Long-lived access tokens. It stays on the server: it is never sent to the
+      browser, and /api/agent/status reports only the header names, never the
+      values. Restart the app after changing this.

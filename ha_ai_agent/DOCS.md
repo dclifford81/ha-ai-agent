@@ -11,6 +11,48 @@ Set openrouter_api_key in the Configuration tab, then start the app. The optiona
 - openrouter_api_key: required. The server uses it for model discovery and chat.
 - openrouter_base_url: defaults to https://openrouter.ai/api.
 - openrouter_model: optional starting model ID.
+- auto_approve: run file writes, shell commands and MCP tools without asking. Off by default.
+- mcp_servers: the MCP servers to connect to. See below.
+
+## MCP servers
+
+Each entry in `mcp_servers` is one server. A plain URL covers most cases - a Home Assistant webhook, for example:
+
+```json
+["http://192.168.1.180:8123/api/webhook/mcp_your_webhook_id"]
+```
+
+A server that needs its own Authorization header takes the object form instead:
+
+```json
+[
+  "http://192.168.1.180:8123/api/webhook/mcp_your_webhook_id",
+  {"url": "http://192.168.1.180:8123/api/mcp", "headers": {"Authorization": "Bearer YOUR_LONG_LIVED_TOKEN"}}
+]
+```
+
+Both forms can be mixed in one list. Headers are sent only to the server they were configured on, never to the others.
+
+### Home Assistant's built-in MCP endpoint
+
+Home Assistant has its own MCP server at `/api/mcp` (Settings → System → AI). It is POST-only and needs a token on every request.
+
+To connect it, create a long-lived access token: in Home Assistant open your profile, then **Security**, then **Long-lived access tokens** → **Create token**. Copy it immediately - Home Assistant never shows it again.
+
+OAuth is the other supported path, but Home Assistant advertises no dynamic client registration endpoint, so a client must support Client ID Metadata Documents to use it. On a local network the token is far simpler.
+
+What it gives you: device control for exposed entities, plus an administrator set that can read all entities, logs, history, automations, scripts and scenes and perform any action.
+
+**What it does not give you:** tools for creating or editing automations, scripts or dashboards. The community `ha-mcp` server provides those, which is why Hestia's automation work needs it rather than this one.
+
+The token stays on the server. It is never sent to the browser, and `/api/agent/status` reports only the header names:
+
+```json
+"mcp": { "configured": 2, "servers": [
+  {"url": ".../api/webhook/mcp_...", "headers": []},
+  {"url": ".../api/mcp", "headers": ["Authorization"]}
+] }
+```
 
 ## Data flow
 

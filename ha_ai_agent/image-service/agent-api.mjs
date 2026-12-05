@@ -25,6 +25,27 @@ let modelCache = { expires: 0, data: [] };
 
 // bashio can hand back a list option as JSON, as a bare string, or separator-joined
 // depending on version, so accept all of those rather than silently ending up with none.
+// An entry is either a plain URL, or a JSON object {url, headers} for a server that needs
+// its own Authorization header - Home Assistant's own /api/mcp, for instance. Both arrive
+// as strings, so the option keeps its shape and existing configs keep working.
+function normalizeServer(entry) {
+    if (entry && typeof entry === 'object') {
+        const url = String(entry.url || '').trim();
+        const headers = {};
+        if (entry.headers && typeof entry.headers === 'object' && !Array.isArray(entry.headers)) {
+            for (const [key, value] of Object.entries(entry.headers)) {
+                if (typeof value === 'string' && key.trim()) headers[key.trim()] = value;
+            }
+        }
+        return /^https?:\/\//i.test(url) ? { url, headers } : null;
+    }
+    const text = String(entry || '').trim().replace(/^[["']+/, '').replace(/[\]"']+$/, '').trim();
+    if (text.startsWith('{')) {
+        try { return normalizeServer(JSON.parse(text)); } catch { return null; }
+    }
+    return /^https?:\/\//i.test(text) ? { url: text, headers: {} } : null;
+}
+
 function parseMcpServers(raw) {
     const text = String(raw || '').trim();
     if (!text) return [];
@@ -34,10 +55,8 @@ function parseMcpServers(raw) {
         if (Array.isArray(parsed)) values = parsed;
         else if (typeof parsed === 'string') values = [parsed];
     } catch { /* not JSON - fall through to splitting */ }
-    if (!values) values = text.split(/[\s,]+/);
-    return values
-        .map((value) => String(value).trim().replace(/^[["']+/, '').replace(/[\]"']+$/, '').trim())
-        .filter((value) => /^https?:\/\//i.test(value));
+    if (!values) values = text.startsWith('{') ? [text] : text.split(/[\s,]+/);
+    return values.map(normalizeServer).filter(Boolean);
 }
 
 const MCP_SERVERS = parseMcpServers(process.env.MCP_SERVERS);
@@ -182,7 +201,7 @@ function withIntent(definition) {
 async function buildToolDefinitions() {
     const tools = [...BASE_TOOL_DEFINITIONS];
     for (let i = 0; i < MCP_SERVERS.length; i++) {
-        const url = MCP_SERVERS[i];
+        const url = MCP_SERVERS[i].url;
         try {
             const serverTools = await mcpGetTools(url);
             for (const tool of serverTools) {
@@ -434,7 +453,12 @@ function mcpParseName(name) {
 }
 
 async function mcpFetch(url, sessionId, payload) {
-    const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+    const configured = MCP_SERVERS.find((server) => server.url === url);
+    const headers = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        ...(configured ? configured.headers : {})
+    };
     if (sessionId) headers['Mcp-Session-Id'] = sessionId;
     const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(30000) });
     const newSessionId = res.headers.get('mcp-session-id') || res.headers.get('Mcp-Session-Id');
@@ -875,9 +899,10 @@ async function runTool(name, args) {
 
     const mcp = mcpParseName(name);
     if (mcp) {
-        const server = mcpSessions.get(MCP_SERVERS[mcp.index]);
-        if (!server || !server.loaded) throw new Error('MCP server not loaded: ' + MCP_SERVERS[mcp.index]);
-        const result = await mcpCall(MCP_SERVERS[mcp.index], mcp.toolName, args);
+        const url = MCP_SERVERS[mcp.index] && MCP_SERVERS[mcp.index].url;
+        const server = mcpSessions.get(url);
+        if (!server || !server.loaded) throw new Error('MCP server not loaded: ' + url);
+        const result = await mcpCall(url, mcp.toolName, args);
         return { ok: true, mcp: true, server: mcp.index, tool: mcp.toolName, result };
     }
 
@@ -897,7 +922,8 @@ function register(app) {
                 configured: MCP_SERVERS.length,
                 loaded: Array.from(mcpSessions.values()).filter((s) => s.loaded).length,
                 tools: mcpToolRegistry.size,
-                raw: String(process.env.MCP_SERVERS ?? '').slice(0, 300),
+                // Header names only, never values - those hold the access token.
+                servers: MCP_SERVERS.map((server) => ({ url: server.url, headers: Object.keys(server.headers) })),
                 error: mcpLastError.slice(0, 300)
             },
             rules: {
