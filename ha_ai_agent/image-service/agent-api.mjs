@@ -108,10 +108,13 @@ const BASE_TOOL_DEFINITIONS = [
         type: 'function',
         function: {
             name: 'read_skill',
-            description: 'Load the full text of one of the skills listed in your instructions. Call it before starting work that skill covers - it holds the correct Home Assistant syntax and the traps that cause rejections.',
+            description: 'Load the full text of one of the skills listed in your instructions, or one of its reference files. Call it before starting work that skill covers - it holds the correct Home Assistant syntax and the traps that cause rejections.',
             parameters: {
                 type: 'object',
-                properties: { name: { type: 'string', description: 'Skill name exactly as listed' } },
+                properties: {
+                    name: { type: 'string', description: 'Skill name exactly as listed' },
+                    file: { type: 'string', description: 'Optional. A reference file the skill lists, e.g. references/triggers-and-conditions.md' }
+                },
                 required: ['name']
             }
         }
@@ -267,28 +270,129 @@ const SERVICE_DIR = path.dirname(fileURLToPath(import.meta.url));
 // User skills come first so a file in /config can override a shipped one of the same name.
 const SKILLS_DIRS = [path.join(CONFIG_ROOT, 'hestia_skills'), path.join(SERVICE_DIR, 'skills')];
 const SKILL_CACHE_MS = 30000;
+const SKILL_REFERENCE_DIR = 'references';
 let skillCache = { expires: 0, skills: [] };
 
+// Minimal reader for the Agent Skills frontmatter (agentskills.io): `name`, `description`
+// and the folded `description: >` block the standard's skills use. Only those two fields
+// matter here, so this stays a small parser rather than a YAML dependency.
+function parseFrontmatter(text) {
+    const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+    if (!match) return null;
+    const fields = {};
+    let key = null;
+    let folded = false;
+    let buffer = [];
+    // A folded scalar joins its lines with spaces, but a blank line is a paragraph break -
+    // which is what makes the first line of a description usable as an index entry.
+    const fold = (lines) => {
+        const paragraphs = [];
+        let current = [];
+        for (const line of lines) {
+            if (!line.trim()) {
+                if (current.length) { paragraphs.push(current.join(' ')); current = []; }
+                continue;
+            }
+            current.push(line.trim());
+        }
+        if (current.length) paragraphs.push(current.join(' '));
+        return paragraphs.join('\n\n');
+    };
+    const flush = () => {
+        if (!key) return;
+        fields[key] = folded ? fold(buffer) : buffer.join('\n').trim();
+        key = null;
+        buffer = [];
+    };
+    for (const line of match[1].split(/\r?\n/)) {
+        const top = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
+        if (top) {
+            flush();
+            const inline = top[2].trim();
+            if (inline === '>' || inline === '|') { key = top[1].toLowerCase(); folded = inline === '>'; }
+            else if (inline) fields[top[1].toLowerCase()] = inline.replace(/^["']|["']$/g, '');
+            else { key = top[1].toLowerCase(); folded = false; }
+            continue;
+        }
+        if (key) buffer.push(line.replace(/^\s{2}/, ''));
+    }
+    flush();
+    return { fields, body: text.slice(match[0].length) };
+}
+
+// The index needs one line, but a standard skill's description carries its whole trigger
+// list. Take the first paragraph for the index and keep the full text in the body.
+function shortDescription(description) {
+    const first = String(description || '').split(/\n\s*\n/)[0].replace(/\s+/g, ' ').trim();
+    return first.length > 300 ? first.slice(0, 297) + '...' : first;
+}
+
+// Accepts both the standard (YAML frontmatter) and the simpler `# Title` / `Description:`
+// form, so a hand-written skill in /config needs no ceremony.
 function parseSkill(text, file) {
+    const front = parseFrontmatter(text);
+    if (front && front.fields.name) {
+        const full = String(front.fields.description || '').trim();
+        const description = shortDescription(full);
+        // The index carries only the first paragraph. The rest of a standard skill's
+        // description is its own "load me when..." guidance, so it belongs in the body
+        // rather than being truncated away.
+        const body = full.length > description.length
+            ? 'Why and when to load this skill:\n\n' + full + '\n\n---\n\n' + front.body
+            : front.body;
+        return { name: front.fields.name, description, file, body };
+    }
     const name = text.match(/^#\s+(.+)$/m);
     const description = text.match(/^Description:\s*(.+)$/m);
     if (!name || !description) return null;
     return { name: name[1].trim(), description: description[1].trim(), file, body: text };
 }
 
+// A standard skill is a directory holding SKILL.md; the flat form is a single .md file.
+function skillEntryFile(dir) {
+    for (const candidate of ['SKILL.md', 'skill.md']) {
+        const file = path.join(dir, candidate);
+        try { if (fs.statSync(file).isFile()) return file; } catch { /* not this shape */ }
+    }
+    return null;
+}
+
+function listReferences(skillFile) {
+    const dir = path.join(path.dirname(skillFile), SKILL_REFERENCE_DIR);
+    try {
+        return fs.readdirSync(dir)
+            .filter((entry) => /\.(md|ya?ml)$/i.test(entry))
+            .sort()
+            .map((entry) => SKILL_REFERENCE_DIR + '/' + entry);
+    } catch {
+        return [];
+    }
+}
+
 function listSkills() {
     if (skillCache.expires > Date.now()) return skillCache.skills;
     const skills = [];
     const taken = new Set();
+    const add = (key, file) => {
+        if (taken.has(key)) return;
+        try {
+            const parsed = parseSkill(fs.readFileSync(file, 'utf8'), file);
+            if (!parsed) return;
+            taken.add(key);
+            parsed.references = listReferences(file);
+            skills.push(parsed);
+        } catch { /* an unreadable skill is skipped, not fatal */ }
+    };
     for (const dir of SKILLS_DIRS) {
         let entries = [];
-        try { entries = fs.readdirSync(dir); } catch { continue; }
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
         for (const entry of entries) {
-            if (!/\.md$/i.test(entry) || taken.has(entry.toLowerCase())) continue;
-            try {
-                const parsed = parseSkill(fs.readFileSync(path.join(dir, entry), 'utf8'), path.join(dir, entry));
-                if (parsed) { taken.add(entry.toLowerCase()); skills.push(parsed); }
-            } catch { /* an unreadable skill is skipped, not fatal */ }
+            if (entry.isDirectory()) {
+                const file = skillEntryFile(path.join(dir, entry.name));
+                if (file) add(entry.name.toLowerCase(), file);
+            } else if (/\.md$/i.test(entry.name)) {
+                add(entry.name.toLowerCase(), path.join(dir, entry.name));
+            }
         }
     }
     skills.sort((a, b) => a.name.localeCompare(b.name));
@@ -299,7 +403,7 @@ function listSkills() {
 function skillIndex() {
     const skills = listSkills();
     if (!skills.length) return '';
-    return 'Skills. Load the one that matches the task with read_skill(name) before you start writing anything:\n' +
+    return 'Skills. Load the one that matches the task with read_skill(name) before you start writing anything. A skill may carry reference files - read the ones its own table points at with read_skill(name, file):\n' +
         skills.map((skill) => '- ' + skill.name + ': ' + skill.description).join('\n');
 }
 
@@ -668,7 +772,22 @@ async function runTool(name, args) {
         if (!skill) {
             return { ok: false, error: 'No skill named "' + args.name + '". Available: ' + skills.map((s) => s.name).join('; ') };
         }
-        return { ok: true, skill: skill.name, content: skill.body };
+        const requested = String(args.file || '').trim();
+        if (!requested) {
+            return { ok: true, skill: skill.name, content: skill.body, reference_files: skill.references };
+        }
+        // Only files inside this skill's own folder are reachable, and only text formats.
+        const relative = requested.replace(/^\.?\//, '');
+        const root = path.dirname(skill.file);
+        const target = path.resolve(root, relative);
+        if (!isInside(root, target) || !/\.(md|ya?ml)$/i.test(target)) {
+            return { ok: false, error: 'A reference must be a .md or .yaml file inside ' + skill.name };
+        }
+        try {
+            return { ok: true, skill: skill.name, file: relative, content: fs.readFileSync(target, 'utf8') };
+        } catch {
+            return { ok: false, error: 'No reference "' + relative + '". Available: ' + skill.references.join('; ') };
+        }
     }
 
     if (name === 'remember') {

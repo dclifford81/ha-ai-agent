@@ -33,6 +33,21 @@ RUN cd /opt/image-service \
     && npm install --omit=dev --no-package-lock \
     && npm cache clean --force
 
+# Agent Skills from homeassistant-ai/skills (MIT licensed, agentskills.io standard). Fetched
+# at build time so the guidance stays current rather than frozen at whatever shipped. This
+# is deliberately non-fatal: Hestia works without it, and the Home Assistant MCP server
+# serves the same material.
+RUN set -eu; \
+    mkdir -p /opt/image-service/skills; \
+    ( curl -fsSL --max-time 180 -o /tmp/skills.tar.gz \
+        "https://codeload.github.com/homeassistant-ai/skills/tar.gz/refs/heads/main" \
+      && tar -xzf /tmp/skills.tar.gz -C /tmp skills-main/skills \
+      && cp -r /tmp/skills-main/skills/. /opt/image-service/skills/ \
+      && curl -fsSL --max-time 60 -o /opt/image-service/skills/home-assistant-best-practices/LICENSE \
+           "https://raw.githubusercontent.com/homeassistant-ai/skills/main/LICENSE" \
+      && rm -rf /tmp/skills.tar.gz /tmp/skills-main ) \
+    || echo "WARN: homeassistant-ai/skills unavailable, continuing without it"
+
 COPY run.sh /run.sh
 RUN chmod +x /run.sh /opt/image-service/server.mjs
 

@@ -85,9 +85,17 @@ Rules in a prompt are advice, not a guarantee - a weaker model may still ignore 
 
 ## Skills
 
-Skills are how the agent gets deep Home Assistant knowledge without carrying it on every request. Only each skill's name and one-line description sit in the system prompt; the full text is loaded with the `read_skill` tool when a task actually matches. The whole index costs about 155 tokens.
+Skills are how the agent gets deep Home Assistant knowledge without carrying it on every request. Only each skill's name and one-line description sit in the system prompt; the full text is loaded with the `read_skill` tool when a task actually matches. The whole index costs about 83 tokens.
 
-Three ship with the app:
+### The bundled skill
+
+Hestia ships [homeassistant-ai/skills](https://github.com/homeassistant-ai/skills) (MIT), the canonical Home Assistant best-practices pack used across the agent ecosystem. It is a decision workflow and anti-pattern table in `SKILL.md`, backed by 15 reference files loaded on demand - triggers and conditions, helper selection, template guidelines, dashboards, safe refactoring, backups, AppDaemon. About 330 KB in total, none of which sits in your prompt until it is needed.
+
+It is fetched at build time rather than vendored, so it tracks upstream. If the fetch fails the build still succeeds and Hestia simply runs without it.
+
+### The built-in skills
+
+Three smaller ones ship in the image alongside it:
 
 | Skill | Covers |
 | --- | --- |
@@ -95,7 +103,11 @@ Three ship with the app:
 | Home Assistant helpers, scenes and scripts | Choosing between a helper, a scene and a script; template helpers |
 | Home Assistant dashboards and cards | Views, card types, and safe dashboard editing |
 
-Add your own by dropping a Markdown file into `/config/hestia_skills/`. It needs a title line and a description line:
+### Adding your own
+
+Drop a Markdown file into `/config/hestia_skills/`. Both formats work.
+
+The simple one - a title line and a description line:
 
 ```markdown
 # My house rules for naming
@@ -104,7 +116,31 @@ Description: Use when creating or renaming any entity, helper or automation in t
 Everything goes in the guest_toilet area with a gt_ prefix.
 ```
 
-A user skill with the same filename as a shipped one replaces it. Skills are re-scanned every 30 seconds, so a new file needs no restart.
+The [Agent Skills standard](https://agentskills.io) - a folder holding `SKILL.md` with YAML frontmatter, plus an optional `references/` folder:
+
+```
+/config/hestia_skills/my-skill/
+├── SKILL.md
+└── references/
+    └── details.md
+```
+
+```markdown
+---
+name: my-skill
+description: >
+  Use when doing the thing this skill is about.
+
+  TRIGGER THIS SKILL WHEN:
+  - A condition that should load it
+---
+
+The body. Point at reference files with a table, and the agent loads only the row it needs.
+```
+
+Any skill published to that standard drops straight in, including ones written for other agents.
+
+A user skill with the same folder or filename as a shipped one replaces it. Skills are re-scanned every 30 seconds, so a new file needs no restart. A reference file must be `.md`, `.yaml` or `.yml` and must sit inside its own skill folder - a path that climbs out is refused.
 
 ## Memory
 
@@ -115,7 +151,7 @@ It is a normal file - read it, edit it, delete lines you disagree with. It is ca
 Check both are live at `/api/agent/status`:
 
 ```json
-"skills": { "dirs": ["/config/hestia_skills", "..."], "count": 3, "names": ["Home Assistant automations", "..."] },
+"skills": { "dirs": ["/config/hestia_skills", "..."], "count": 4, "names": ["Home Assistant automations", "..."] },
 "facts":  { "file": "/config/hestia_facts.md", "count": 0 }
 ```
 
