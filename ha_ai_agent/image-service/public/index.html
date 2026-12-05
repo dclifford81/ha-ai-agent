@@ -243,11 +243,6 @@ button.delete:hover{background:var(--danger-hover)}
 }
 #model:hover:not(:disabled){border-color:var(--hover-bd)}
 #model:disabled{opacity:.5;cursor:default}
-#model-hint{
-  font-size:11px;color:var(--text-3);
-  max-width:260px;flex-shrink:1;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-}
 
 /* ---------- notice ---------- */
 .notice{
@@ -502,7 +497,6 @@ button.delete:hover{background:var(--danger-hover)}
   .session-bar select{flex:1;min-width:0}
   .session-bar button{flex:0 0 auto;padding:0 12px}  .toolbar{padding:10px 14px;gap:10px}
   .model-field{flex:1 1 100%}
-  #model-hint{display:none}
   #messages{padding:18px 14px;gap:12px}
   .composer{padding:11px 14px calc(11px + env(safe-area-inset-bottom,0px))}
 }
@@ -525,7 +519,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.24</span>
+      <span class="version-badge">v1.1.25</span>
     </span>
   </div>
   <div class="session-bar">
@@ -547,7 +541,6 @@ button.delete:hover{background:var(--danger-hover)}
   <div class="model-field">
     <label for="model">Model</label>
     <select id="model" aria-label="OpenRouter model"><option>Loading models…</option></select>
-    <span id="model-hint"></span>
   </div>
 </div>
 
@@ -583,7 +576,6 @@ const baseUrl = new URL('./', location.href);
 const endpoint = (path) => new URL('api/agent/' + path, baseUrl).toString();
 const messagesEl = document.getElementById('messages');
 const modelEl = document.getElementById('model');
-const modelHintEl = document.getElementById('model-hint');
 const sessionEl = document.getElementById('session');
 const newSessionButton = document.getElementById('new-session');
 const deleteSessionButton = document.getElementById('delete-session');
@@ -626,7 +618,19 @@ function applyAutoApproveUi() {
             : 'Pick a model and ask about your Home Assistant setup. File reads are limited to /config and uploads. Every file write and shell command waits for your approval.';
     }
 }
+// The banner warns about an untouched chat. Once you have sent something it is just noise,
+// so it goes away and comes back only for a fresh conversation.
+function hideAutoApproveBar() {
+    const bar = document.getElementById('auto-approve-bar');
+    if (bar) bar.hidden = true;
+    // The opening bubble repeats the same warning, so it goes at the same time.
+    const intro = document.getElementById('intro');
+    if (intro) intro.remove();
+}
 function showMessage(role, text) {
+    // Seeing your own message means the chat has started, so the auto-approve warning has
+    // done its job and gets out of the way.
+    if (role === 'user') hideAutoApproveBar();
     const bubble = document.createElement('div');
     bubble.className = 'bubble ' + role;
     const pre = document.createElement('pre');
@@ -801,6 +805,7 @@ function switchSession(id) {
     revealFilterFor(model);
     applyModel(model);
     messagesEl.replaceChildren();
+    applyAutoApproveUi();
     if (conversation.length === 0) {
         showMessage('system', 'New conversation. Choose a model and ask about your Home Assistant setup.');
     } else {
@@ -820,6 +825,7 @@ function newSession() {
     revealFilterFor(model);
     applyModel(model);
     messagesEl.replaceChildren();
+    applyAutoApproveUi();
     showMessage('system', 'New conversation. Choose a model and ask about your Home Assistant setup.');
     promptEl.focus();
 }
@@ -866,16 +872,6 @@ function defaultModelId() {
     if (free) return free.id;
     return availableModels[0].id;
 }
-// A free model that is not on the recommended list usually still works, but it is where
-// the looping and the invented trigger names come from, so say so rather than hide it.
-function modelHint(id) {
-    if (!id) return '—';
-    const model = availableModels.find((m) => m.id === id);
-    if (!model) return 'Selected: ' + id;
-    if (model.recommended) return '★ Recommended: ' + id;
-    if (isFreeModel(model)) return 'Selected: ' + id + ' — not a recommended model; if it loops or ignores instructions, switch to a ★ one';
-    return 'Selected: ' + id;
-}
 // Selecting a model the Free/Paid chips currently hide would leave the dropdown blank.
 function revealFilterFor(id) {
     const option = Array.from(modelEl.options).find((o) => o.value === id);
@@ -889,7 +885,6 @@ function revealFilterFor(id) {
 function applyModel(id) {
     selectedModelId = id || null;
     modelEl.value = id || '';
-    modelHintEl.textContent = modelHint(id);
     localStorage.setItem('ha-agent-model', id || '');
 }
 async function loadModels() {
@@ -942,7 +937,6 @@ async function loadModels() {
 function selectModel(id) {
     selectedModelId = id;
     localStorage.setItem('ha-agent-model', id);
-    modelHintEl.textContent = modelHint(id);
     updateSession();
 }
 function filterModels() {
@@ -955,7 +949,6 @@ function filterModels() {
         if (typeMatch) visibleCount++;
     }
     modelEl.disabled = visibleCount === 0;
-    modelHintEl.textContent = modelHint(selectedModelId);
 }
 async function executeTool(call) {
     const name = call.function && call.function.name;
@@ -1198,7 +1191,6 @@ async function runTurn(prompt) {
             if (visionModels.length) {
                 const vm = visionModels[0];
                 selectModel(vm.id, vm.name + ' — ' + vm.id + ' (' + ((Number(vm.promptPrice)||0)+(Number(vm.completionPrice)||0)===0 ? 'free' : 'paid') + (vm.supportsImage ? ' 👁' : '') + ')');
-                modelHintEl.textContent = 'Switched to vision model: ' + selectedModelId;
                 localStorage.setItem('ha-agent-model', selectedModelId);
                 setNotice('Image attached — switched to vision-capable model ' + selectedModelId, true);
             } else {
@@ -1262,7 +1254,6 @@ promptEl.addEventListener('keydown', (event) => {
 modelEl.addEventListener('change', () => {
     selectedModelId = modelEl.value || null;
     localStorage.setItem('ha-agent-model', selectedModelId);
-    modelHintEl.textContent = modelHint(selectedModelId);
     updateSession();
 });
 sessionEl.addEventListener('change', () => switchSession(sessionEl.value));
