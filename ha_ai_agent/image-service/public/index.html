@@ -229,6 +229,26 @@ button.delete:hover{background:#4a292d}
   line-height:1.45;
 }
 .auto-bar strong{color:#ffd79a;font-weight:650}
+.queue{display:flex;flex-direction:column;gap:5px;margin-bottom:9px}
+.queue[hidden]{display:none}
+.queue-head{font-size:11px;color:var(--text-3);letter-spacing:.02em;padding:0 2px}
+.queue-item{
+  display:flex;align-items:center;gap:6px;
+  background:var(--surface-2);
+  border:1px solid var(--border-2);
+  border-radius:var(--r);
+  padding:4px 4px 4px 11px;
+  font-size:12.5px;color:var(--text-2);
+}
+.queue-text{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.queue-remove{
+  width:24px;height:24px;flex-shrink:0;padding:0;
+  display:grid;place-items:center;
+  border-radius:6px;
+  background:transparent;border:1px solid transparent;
+  color:var(--text-3);font-size:15px;line-height:1;
+}
+.queue-remove:hover{background:var(--surface-4);color:var(--text);border-color:var(--border-2)}
 
 /* ---------- messages ---------- */
 #messages{
@@ -384,7 +404,7 @@ button.delete:hover{background:#4a292d}
     </span>
     <span class="brand-text">
       <h1>Home Assistant AI Agent</h1>
-      <span class="version-badge">v1.1.11</span>
+      <span class="version-badge">v1.1.12</span>
     </span>
   </div>
   <div class="session-bar">
@@ -422,6 +442,7 @@ button.delete:hover{background:#4a292d}
 
 <div class="composer">
   <div class="compose-inner">
+    <div id="queue" class="queue" hidden></div>
     <div id="attachments"></div>
     <div class="composer-box">
       <button id="upload" class="icon-btn" type="button" title="Attach a text, YAML, code, or log file" aria-label="Attach a file">
@@ -467,6 +488,8 @@ let availableModels = [];
 let selectedModelId = null;
 let busy = false;
 let autoApprove = false;
+let promptQueue = [];
+let pumping = false;
 
 function setNotice(message, visible = true) {
     noticeEl.textContent = message;
@@ -513,12 +536,14 @@ function setBusy(value) {
     busy = value;
     newSessionButton.disabled = value;
     deleteSessionButton.disabled = value;
-    sendButton.disabled = value;
-    promptEl.disabled = value;
     modelEl.disabled = value;
     sessionEl.disabled = value;
     document.getElementById('upload').disabled = value;
-    sendButton.textContent = value ? 'Working…' : 'Send';
+    // The prompt box stays open while the agent works so the next instruction can be queued.
+    promptEl.disabled = false;
+    sendButton.disabled = false;
+    sendButton.textContent = value ? 'Queue' : 'Send';
+    renderQueue();
 }
 async function postJson(url, body) {
     const response = await fetch(url, {
@@ -803,11 +828,70 @@ async function runAgent() {
     showMessage('system', 'Stopped after eight tool rounds. Send a follow-up to continue.');
 }
 async function sendMessage() {
-    if (busy) return;
-    const prompt = promptEl.value.trim();
-    if (!prompt && !uploadedFiles.length) return;
+    const text = promptEl.value.trim();
+    if (!text && !uploadedFiles.length) return;
+    promptEl.value = '';
+    autoGrow();
+    // Everything goes through the queue, so there is exactly one consumer and
+    // no way to start a second turn on top of a running one.
+    promptQueue.push({ id: uuid(), text });
+    renderQueue();
+    await pumpQueue();
+}
+
+function renderQueue() {
+    const el = document.getElementById('queue');
+    if (!el) return;
+    const count = promptQueue.length;
+    el.replaceChildren();
+    if (!busy && !count) { el.hidden = true; return; }
+    el.hidden = false;
+    const head = document.createElement('div');
+    head.className = 'queue-head';
+    head.textContent = busy
+        ? (count ? 'Working \u2014 ' + count + ' queued, sent after this reply' : 'Working\u2026')
+        : count + ' queued';
+    el.append(head);
+    promptQueue.forEach((item, index) => {
+        const row = document.createElement('div');
+        row.className = 'queue-item';
+        const label = document.createElement('span');
+        label.className = 'queue-text';
+        label.textContent = (index + 1) + '. ' + item.text;
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'queue-remove';
+        remove.title = 'Remove from queue';
+        remove.setAttribute('aria-label', 'Remove queued prompt');
+        remove.textContent = '\u00d7';
+        remove.addEventListener('click', () => {
+            promptQueue = promptQueue.filter((q) => q.id !== item.id);
+            renderQueue();
+        });
+        row.append(label, remove);
+        el.append(row);
+    });
+}
+
+async function pumpQueue() {
+    if (pumping) return;
+    pumping = true;
+    try {
+        while (!busy && promptQueue.length) {
+            const next = promptQueue.shift();
+            renderQueue();
+            // Stop on failure so a broken request does not burn through the queue.
+            if (!(await runTurn(next.text))) break;
+        }
+    } finally {
+        pumping = false;
+        renderQueue();
+    }
+}
+
+async function runTurn(prompt) {
     const model = selectedModelId;
-    if (!model) return setNotice('Choose a model from the list.');
+    if (!model) { setNotice('Choose a model from the list.'); return false; }
     let content = prompt;
     const hasImages = uploadedFiles.some((f) => (f.type || '').startsWith('image/'));
     if (hasImages) {
@@ -821,7 +905,8 @@ async function sendMessage() {
                 localStorage.setItem('ha-agent-model', selectedModelId);
                 setNotice('Image attached — switched to vision-capable model ' + selectedModelId, true);
             } else {
-                return setNotice('Image attached but no vision-capable model available. Choose a model that supports image input.');
+                setNotice('Image attached but no vision-capable model available. Choose a model that supports image input.');
+                return false;
             }
         }
     }
@@ -834,14 +919,14 @@ async function sendMessage() {
     conversation.push({ role: 'user', content });
     showMessage('user', content);
     updateSession();
-    promptEl.value = '';
-    autoGrow();
     setNotice('', false);
     setBusy(true);
     try {
         await runAgent();
+        return true;
     } catch (error) {
         showMessage('system', 'Request failed: ' + error.message);
+        return false;
     } finally {
         setBusy(false);
         updateSession();

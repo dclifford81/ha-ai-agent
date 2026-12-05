@@ -26,6 +26,10 @@ The `auto_approve` option turns those prompts off. While it is on, write_file, r
 
 Shell commands run from /config in the app container. The app key is removed from their environment. The Supervisor token is also removed except while running the built-in Home Assistant configuration check.
 
+## Prompt queueing
+
+While the agent is replying, the message box stays open. Anything you send then is queued instead of being dropped, listed above the composer, and sent automatically one at a time in order once the current reply finishes. Each queued prompt has an x to remove it before it runs. The queue lives in the page, so a reload clears it, and the agent stops draining it if a request fails so the rest are not lost to a broken model.
+
 ## Local development
 
 Build from the repository root:
