@@ -217,6 +217,18 @@ button.delete:hover{background:#4a292d}
   font-size:13px;
   line-height:1.5;
 }
+.auto-bar{
+  margin:12px auto 0;
+  max-width:860px;width:calc(100% - 40px);
+  padding:10px 14px;
+  border:1px solid var(--warn-bd);
+  background:var(--warn-bg);
+  color:var(--warn-fg);
+  border-radius:var(--r);
+  font-size:13px;
+  line-height:1.45;
+}
+.auto-bar strong{color:#ffd79a;font-weight:650}
 
 /* ---------- messages ---------- */
 #messages{
@@ -372,7 +384,7 @@ button.delete:hover{background:#4a292d}
     </span>
     <span class="brand-text">
       <h1>Home Assistant AI Agent</h1>
-      <span class="version-badge">v1.1.10</span>
+      <span class="version-badge">v1.1.11</span>
     </span>
   </div>
   <div class="session-bar">
@@ -398,10 +410,14 @@ button.delete:hover{background:#4a292d}
   </div>
 </div>
 
+<div id="auto-approve-bar" class="auto-bar" role="status" hidden>
+  <strong>Auto-approve is on.</strong> File writes, shell commands and MCP tools run without asking.
+</div>
+
 <div id="notice" class="notice" role="status"></div>
 
 <main id="messages" aria-live="polite">
-  <div class="bubble system">Pick a model and ask about your Home Assistant setup. File reads are limited to /config and uploads. Every file write and shell command waits for your approval.</div>
+  <div class="bubble system" id="intro">Pick a model and ask about your Home Assistant setup. File reads are limited to /config and uploads. Every file write and shell command waits for your approval.</div>
 </main>
 
 <div class="composer">
@@ -450,10 +466,21 @@ let uploadedFiles = []; // {path, name, type}
 let availableModels = [];
 let selectedModelId = null;
 let busy = false;
+let autoApprove = false;
 
 function setNotice(message, visible = true) {
     noticeEl.textContent = message;
     noticeEl.style.display = visible ? 'block' : 'none';
+}
+function applyAutoApproveUi() {
+    const bar = document.getElementById('auto-approve-bar');
+    if (bar) bar.hidden = !autoApprove;
+    const intro = document.getElementById('intro');
+    if (intro) {
+        intro.textContent = autoApprove
+            ? 'Pick a model and ask about your Home Assistant setup. Auto-approve is on: file writes, shell commands and MCP tools run without asking.'
+            : 'Pick a model and ask about your Home Assistant setup. File reads are limited to /config and uploads. Every file write and shell command waits for your approval.';
+    }
 }
 function showMessage(role, text) {
     const bubble = document.createElement('div');
@@ -667,6 +694,8 @@ async function loadModels() {
     try {
         const statusResponse = await fetch(endpoint('status'));
         const status = await statusResponse.json();
+        autoApprove = Boolean(status.autoApprove);
+        applyAutoApproveUi();
         if (!status.configured) {
             setNotice('OpenRouter is not configured yet. Add openrouter_api_key in the Home Assistant add-on Configuration tab, then restart the add-on.');
             sendButton.disabled = true;
@@ -731,7 +760,9 @@ async function executeTool(call) {
     let args;
     try { args = JSON.parse(call.function.arguments || '{}'); }
     catch { return { ok: false, error: 'The model returned invalid tool arguments' }; }
-    const needsApproval = name === 'write_file' || name === 'run_command';
+    // MCP tools are gated server-side too; without the card they would 403.
+    const gated = name === 'write_file' || name === 'run_command' || /^mcp_\d+_/.test(String(name || ''));
+    const needsApproval = gated && !autoApprove;
     let approved = false;
     if (needsApproval) {
         approved = await approvalCard(name, args);

@@ -14,3 +14,12 @@ configuration:
     description: >-
       Optional model ID to select when the agent opens. You can choose another
       tool-capable model from the model picker at any time.
+  auto_approve:
+    name: Auto-approve every action
+    description: >-
+      OFF (default): every file write, shell command and MCP tool call stops and
+      waits for you to press Approve once. ON: those actions run immediately with
+      no prompt. The agent can then change files under /config and run shell
+      commands in the app container as root without asking, so only turn this on
+      if you accept that. The chat shows a warning banner while it is on. Turn it
+      back off here and restart the app to restore the prompts.

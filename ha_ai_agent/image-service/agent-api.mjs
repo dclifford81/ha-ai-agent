@@ -15,6 +15,8 @@ const MAX_FILE_BYTES = 256 * 1024;
 const MAX_WRITE_BYTES = 1024 * 1024;
 const MAX_TOOL_OUTPUT = 32 * 1024;
 const MAX_TOOL_MESSAGE = 48 * 1024;
+// When on, write_file / run_command / MCP tools run without an approval round-trip.
+const AUTO_APPROVE = /^(1|true|yes|on)$/i.test(String(process.env.AUTO_APPROVE || '').trim());
 const MODEL_CACHE_MS = 10 * 60 * 1000;
 const MAX_TOOL_CALLS_PER_TURN = 8;
 const pendingApprovals = new Map();
@@ -438,7 +440,7 @@ async function runTool(name, args) {
 
 function register(app) {
     app.get('/api/agent/status', (req, res) => {
-        res.json({ configured: Boolean(API_KEY), defaultModel: process.env.OPENROUTER_MODEL || '' });
+        res.json({ configured: Boolean(API_KEY), defaultModel: process.env.OPENROUTER_MODEL || '', autoApprove: AUTO_APPROVE });
     });
 
     app.get('/api/agent/models', async (req, res) => {
@@ -504,7 +506,8 @@ function register(app) {
 
     app.post('/api/agent/tool', async (req, res) => {
         const { name, args, approval_token: token, approved } = req.body || {};
-        if (['write_file', 'run_command'].includes(name) || mcpParseName(name)) {
+        const gated = ['write_file', 'run_command'].includes(name) || Boolean(mcpParseName(name));
+        if (gated && !AUTO_APPROVE) {
             const pending = pendingApprovals.get(token);
             if (!pending || pending.expires < Date.now() || pending.name !== name || approved !== true) {
                 pendingApprovals.delete(token);

@@ -20,6 +20,10 @@ The browser sends prompts and requested tool results to this app. The app sends 
 
 Reading files and checking the HA configuration do not prompt for approval. Before a write_file or run_command action, the interface displays the exact arguments. Approving permits that one action. Declining returns a refusal to the model.
 
+### Auto-approve
+
+The `auto_approve` option turns those prompts off. While it is on, write_file, run_command and MCP tool calls run immediately with no confirmation, and the chat shows a warning banner. Leave it off (the default) unless you accept that the agent can change files under /config and run shell commands in the app container as root without asking. Change it in the app Configuration tab and restart the app.
+
 Shell commands run from /config in the app container. The app key is removed from their environment. The Supervisor token is also removed except while running the built-in Home Assistant configuration check.
 
 ## Local development
