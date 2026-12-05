@@ -519,7 +519,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.25</span>
+      <span class="version-badge">v1.1.26</span>
     </span>
   </div>
   <div class="session-bar">
@@ -798,23 +798,30 @@ function switchSession(id) {
     saveSessions();
     renderSessionSelect();
     const sess = sessions[id];
-    conversation = sess.messages.slice();
     const model = sess.model && availableModels.some((m) => m.id === sess.model)
         ? sess.model
         : defaultModelId();
     revealFilterFor(model);
     applyModel(model);
+    renderConversation();
+    promptEl.focus();
+}
+// Draws the stored conversation for the current chat. Kept separate from switchSession so
+// startup can restore the last chat once the model list has loaded - without it the
+// dropdown showed a chat whose messages were never drawn.
+function renderConversation() {
+    const sess = sessions[currentSessionId];
+    conversation = (sess && Array.isArray(sess.messages) ? sess.messages : []).slice();
     messagesEl.replaceChildren();
     applyAutoApproveUi();
-    if (conversation.length === 0) {
+    if (!conversation.length) {
         showMessage('system', 'New conversation. Choose a model and ask about your Home Assistant setup.');
-    } else {
-        for (const m of conversation) {
-            if (m.role === 'user') showMessage('user', m.content);
-            else if (m.role === 'assistant' && m.content) showMessage('assistant', m.content);
-        }
+        return;
     }
-    promptEl.focus();
+    for (const m of conversation) {
+        if (m.role === 'user') showMessage('user', m.content);
+        else if (m.role === 'assistant' && m.content) showMessage('assistant', m.content);
+    }
 }
 function newSession() {
     const model = defaultModelId() || '';
@@ -929,6 +936,9 @@ async function loadModels() {
             : defaultModelId();
         revealFilterFor(remembered);
         applyModel(remembered);
+        // Restore the last chat now the model list is known, so the conversation the
+        // dropdown is showing is actually on screen.
+        renderConversation();
     } catch (error) {
         setNotice(error.message);
         sendButton.disabled = true;
