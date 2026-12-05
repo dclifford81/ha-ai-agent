@@ -65,10 +65,8 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
   </div>
 </header>
 <div class="model-row">
-  <label for="model-search">Find</label>
-  <input id="model-search" type="search" placeholder="Filter models (name or free)" autocomplete="off">
   <label for="model">Model</label>
-  <select id="model" aria-label="OpenRouter model"><option>Loading models…</option></select>
+  <select id="model" aria-label="OpenRouter model" data-filter=""><option>Loading models… (type to filter)</option></select>
   <button id="new-chat" type="button" style="display:none">New chat</button>
 </div>
 <div id="notice" class="notice" role="status"></div>
@@ -96,8 +94,6 @@ const sessionEl = document.getElementById('session');
 const searchEl = document.getElementById('model-search');
 const promptEl = document.getElementById('prompt');
 const sendButton = document.getElementById('send');
-const newSessionButton = document.getElementById('new-session');
-const deleteSessionButton = document.getElementById('delete-session');
 const noticeEl = document.getElementById('notice');
 const fileInput = document.getElementById('file-input');
 const attachmentsEl = document.getElementById('attachments');
@@ -316,21 +312,37 @@ async function loadModels() {
         const sess = sessions[currentSessionId];
         if (sess && sess.model && models.some((model) => model.id === sess.model)) modelEl.value = sess.model;
         modelEl.disabled = false;
-        searchEl.addEventListener('input', filterModels);
+        modelEl.addEventListener('input', filterModels);
+        modelEl.addEventListener('keydown', (event) => {
+            if (event.key.length === 1 && /[A-Za-z0-9 ]/.test(event.key)) {
+                modelEl.dataset.filter += event.key.toLowerCase();
+                filterModels();
+            }
+            if (event.key === 'Backspace') {
+                modelEl.dataset.filter = modelEl.dataset.filter.slice(0, -1);
+                filterModels();
+            }
+            if (event.key === 'Escape') {
+                modelEl.dataset.filter = '';
+                filterModels();
+            }
+        });
+        modelEl.addEventListener('change', () => { modelEl.dataset.filter = ''; filterModels(); localStorage.setItem('ha-agent-model', modelEl.value); updateSession(); });
     } catch (error) {
         setNotice(error.message);
         sendButton.disabled = true;
     }
 }
 function filterModels() {
-    const needle = searchEl.value.trim().toLowerCase();
+    const needle = modelEl.dataset.filter || '';
     for (const option of modelEl.options) {
         option.hidden = Boolean(needle && !option.dataset.search.includes(needle));
     }
-    if (modelEl.selectedOptions.length && modelEl.selectedOptions[0].hidden) {
-        const next = Array.from(modelEl.options).find((option) => !option.hidden);
-        if (next) modelEl.value = next.value;
+    const visible = Array.from(modelEl.options).filter((option) => !option.hidden);
+    if (visible.length && (!modelEl.value || modelEl.selectedOptions[0]?.hidden)) {
+        modelEl.value = visible[0].value;
     }
+    modelEl.disabled = false;
 }
 async function executeTool(call) {
     const name = call.function && call.function.name;
