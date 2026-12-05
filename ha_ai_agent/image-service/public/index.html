@@ -404,7 +404,7 @@ button.delete:hover{background:#4a292d}
     </span>
     <span class="brand-text">
       <h1>Home Assistant AI Agent</h1>
-      <span class="version-badge">v1.1.16</span>
+      <span class="version-badge">v1.1.17</span>
     </span>
   </div>
   <div class="session-bar">
@@ -798,19 +798,42 @@ async function executeTool(call) {
             name,
             args,
             approved,
+            conversation_id: currentSessionId,
             approval_token: needsApproval ? call.approval_token : undefined
         });
     } catch (error) {
         return { ok: false, error: error.message };
     }
 }
-const MAX_TOOL_ROUNDS = 25;
+const MAX_TOOL_ROUNDS = 50;
 // Repeating one of these with the same arguments cannot return anything new, so it
 // only spends the round budget. The set is cleared whenever anything else runs.
 const READ_ONLY_TOOLS = ['list_files', 'read_file', 'check_ha_config'];
+// A call that already failed with these exact arguments cannot succeed by being sent
+// again. Replaying it wastes a round and hides the failure from the model, which is
+// how a whole turn used to get burned on one rejected payload.
+const FAILED_CALL_LIMIT = 2;
+
+function callKey(call) {
+    return (call.function?.name || '') + '|' + (call.function?.arguments || '');
+}
+
+function callFailed(result) {
+    if (!result || typeof result !== 'object') return false;
+    if (result.ok === false) return true;
+    if (result.result && result.result.isError) return true;
+    return /"success"\s*:\s*false/.test(JSON.stringify(result.result ?? ''));
+}
+
+function failureSummary(result) {
+    const text = JSON.stringify(result?.result ?? result ?? '');
+    const match = text.match(/"message"\s*:\s*"([^"]{0,300})/);
+    return match ? match[1] : text.slice(0, 300);
+}
 
 async function runAgent() {
     const seen = new Set();
+    const failures = new Map();
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         const data = await postJson(endpoint('chat'), {
             model: selectedModelId,
@@ -837,7 +860,21 @@ async function runAgent() {
         }
 
         for (const call of calls) {
+            const key = callKey(call);
+            const prior = failures.get(key);
+            if (prior && prior.count >= FAILED_CALL_LIMIT) {
+                const notice = 'Identical call already failed ' + prior.count + ' times in this turn with: ' +
+                    prior.summary + ' Repeating it cannot succeed. Change the arguments, or stop and report what you have.';
+                conversation.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: notice }) });
+                showToolResult(call.function?.name || 'tool', { ok: false, error: 'identical call already failed - not repeated' });
+                continue;
+            }
             const result = await executeTool(call);
+            if (callFailed(result)) {
+                failures.set(key, { count: (prior?.count || 0) + 1, summary: failureSummary(result) });
+            } else {
+                failures.delete(key);
+            }
             conversation.push({
                 role: 'tool',
                 tool_call_id: call.id,

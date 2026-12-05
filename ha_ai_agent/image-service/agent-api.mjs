@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 
 const API_KEY = process.env.OPENROUTER_API_KEY || '';
@@ -137,6 +137,8 @@ const SYSTEM_PROMPT = [
     'Tools named mcp_* come from connected Home Assistant MCP servers. When any are available, prefer them for work that touches Home Assistant entities, automations, scripts, scenes, helpers or dashboards: they change Home Assistant through its own API and validate as they go, which is safer and more reliable than editing YAML by hand.',
     'Use list_files and read_file to inspect /config, and write_file plus check_ha_config when a change genuinely belongs in a file.',
     'Inspect before you edit, but never repeat a call you have already made with the same arguments - the answer will not change. Do not list a directory you have already listed.',
+    'When a call fails, read its error and change the arguments before trying again. Re-sending a payload that was already rejected cannot succeed, and repeating it wastes the whole turn.',
+    'A tool result that reports the change was created or updated means the work is done. Verify it once if you need to, then tell the user what changed and stop - do not keep rewriting something that already succeeded.',
     'Finish the task in one turn: once you have enough information, make the change, then report what you did. Do not describe a plan and stop.',
     'run_command is for shell work in the add-on container, not for editing Home Assistant configuration.',
     'The UI asks the user to approve every write_file and run_command call unless auto-approve is on. Do not claim a change or command ran until its tool result confirms it.',
@@ -225,9 +227,53 @@ function mapStrings(value, fn, depth = 0) {
     return value;
 }
 
+// The Home Assistant MCP server inlines its best-practice reference files on every gated
+// write call - ~80 KB each time. Re-sending identical blocks crowds out the real work and
+// makes the model lose track of what it has already done, so each large block is sent once
+// per conversation and then replaced with a pointer. Scoped by conversation, so a new chat
+// still receives the full text.
+const seenToolBlobs = new Map();
+const TOOL_BLOB_MIN_BYTES = 1500;
+const TOOL_BLOB_MAX_CONVERSATIONS = 50;
+
+function blobScope(conversationId) {
+    const key = String(conversationId || 'default');
+    let scope = seenToolBlobs.get(key);
+    if (!scope) {
+        if (seenToolBlobs.size >= TOOL_BLOB_MAX_CONVERSATIONS) {
+            seenToolBlobs.delete(seenToolBlobs.keys().next().value);
+        }
+        scope = new Set();
+        seenToolBlobs.set(key, scope);
+    }
+    return scope;
+}
+
+function dedupeToolBlobs(value, scope, depth = 0) {
+    if (depth > 8) return value;
+    if (typeof value === 'string') {
+        if (Buffer.byteLength(value, 'utf8') < TOOL_BLOB_MIN_BYTES) return value;
+        const digest = createHash('sha1').update(value).digest('hex');
+        if (scope.has(digest)) {
+            return '[identical ' + Math.round(value.length / 1024) +
+                ' KB block already sent earlier in this chat - repeated content omitted]';
+        }
+        scope.add(digest);
+        return value;
+    }
+    if (Array.isArray(value)) return value.map((item) => dedupeToolBlobs(item, scope, depth + 1));
+    if (value && typeof value === 'object') {
+        const out = {};
+        for (const [key, item] of Object.entries(value)) out[key] = dedupeToolBlobs(item, scope, depth + 1);
+        return out;
+    }
+    return value;
+}
+
 // Keep every tool result inside what normalizeMessages accepts, so a large file read
 // or command output cannot fail the whole conversation on the next turn.
-function boundToolResult(result) {
+function boundToolResult(result, conversationId) {
+    result = dedupeToolBlobs(result, blobScope(conversationId));
     const fits = (value) => {
         try { return Buffer.byteLength(JSON.stringify(value), 'utf8') <= MAX_TOOL_MESSAGE; }
         catch { return false; }
@@ -540,7 +586,7 @@ function register(app) {
     });
 
     app.post('/api/agent/tool', async (req, res) => {
-        const { name, args, approval_token: token, approved } = req.body || {};
+        const { name, args, approval_token: token, approved, conversation_id: conversationId } = req.body || {};
         const gated = ['write_file', 'run_command'].includes(name) || Boolean(mcpParseName(name));
         if (gated && !AUTO_APPROVE) {
             const pending = pendingApprovals.get(token);
@@ -556,7 +602,7 @@ function register(app) {
             }
         }
         try {
-            res.json(boundToolResult(await runTool(name, args)));
+            res.json(boundToolResult(await runTool(name, args), conversationId));
         } catch (error) {
             res.status(400).json({ ok: false, error: error.message });
         }
