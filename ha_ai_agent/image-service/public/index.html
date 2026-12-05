@@ -26,6 +26,10 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
 .model-row input,.model-row select{min-width:0;background:#20242a;color:#eef0f3;border:1px solid #414853;padding:8px 10px}
 .model-row input{width:210px}
 .model-row select{flex:1}
+.filter-chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;background:#252a32;border:1px solid #414853;border-radius:8px;padding:4px 9px;cursor:pointer;color:#b8c0cb;user-select:none}
+.filter-chip:hover{border-color:#5a6ed2;color:#eef0f3}
+.filter-chip input{margin:0;width:11px;height:11px;accent-color:#1769aa}
+.filter-chip input:checked{color:#eef0f3}
 .combobox{position:relative;flex:1}
 #model-list{position:absolute;top:100%;left:0;right:0;max-height:260px;overflow-y:auto;border:1px solid #414853;border-top:none;border-radius:0 0 8px 8px;background:#20242a;z-index:10;display:none;box-shadow:0 4px 12px rgba(0,0,0,0.3)}
 .model-option{padding:8px 10px;cursor:pointer;border-bottom:1px solid #353b45;font-size:13px}
@@ -73,6 +77,8 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
 </header>
 <div class="model-row">
   <label for="model-input">Model</label>
+  <label class="filter-chip"><input type="checkbox" id="filter-free" checked> Free</label>
+  <label class="filter-chip"><input type="checkbox" id="filter-paid" checked> Paid</label>
   <div class="combobox">
     <input id="model-input" type="text" placeholder="Type to filter models (name or free)" autocomplete="off" autocapitalize="none" spellcheck="false">
     <div id="model-list" class="model-list"></div>
@@ -331,6 +337,7 @@ async function loadModels() {
             const div = document.createElement('div');
             div.className = 'model-option';
             div.dataset.id = model.id;
+            div.dataset.type = isFree ? 'free' : 'paid';
             div.dataset.search = (model.name + ' ' + model.id + ' ' + typeTag + ' ' + priceLabel + (model.supportsImage ? ' vision' : '')).toLowerCase();
             div.textContent = label;
             div.addEventListener('click', () => selectModel(model.id, label));
@@ -365,9 +372,13 @@ function selectModel(id, label) {
 }
 function filterModels() {
     const needle = (modelInput.value || '').trim().toLowerCase();
+    const freeChecked = document.getElementById('filter-free').checked;
+    const paidChecked = document.getElementById('filter-paid').checked;
     let visibleCount = 0;
     for (const opt of modelListEl.children) {
-        const match = !needle || opt.dataset.search.includes(needle);
+        const typeMatch = (opt.dataset.type === 'free' && freeChecked) || (opt.dataset.type === 'paid' && paidChecked);
+        const textMatch = !needle || opt.dataset.search.includes(needle);
+        const match = typeMatch && textMatch;
         opt.style.display = match ? '' : 'none';
         if (match) visibleCount++;
     }
@@ -519,6 +530,8 @@ modelInput.addEventListener('keydown', (event) => {
 sessionEl.addEventListener('change', () => switchSession(sessionEl.value));
 newSessionButton.addEventListener('click', newSession);
 deleteSessionButton.addEventListener('click', () => deleteSession(currentSessionId));
+document.getElementById('filter-free').addEventListener('change', filterModels);
+document.getElementById('filter-paid').addEventListener('change', filterModels);
 document.addEventListener('click', (event) => {
     if (!modelInput.contains(event.target) && !modelListEl.contains(event.target)) {
         modelListEl.style.display = 'none';
