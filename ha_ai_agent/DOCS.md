@@ -83,6 +83,56 @@ Check `Settings → Apps → Hestia → Open Web UI`, then `/api/agent/status`, 
 
 Rules in a prompt are advice, not a guarantee - a weaker model may still ignore them. The app also enforces a few things in code, where no model behaviour can bypass them: an identical tool call that has already failed twice is not run again, and a turn stops early after five rounds in a row where every tool call failed. Approval gating, the `/config` path restriction and the sensitive-file blocklist are enforced the same way.
 
+## Skills
+
+Skills are how the agent gets deep Home Assistant knowledge without carrying it on every request. Only each skill's name and one-line description sit in the system prompt; the full text is loaded with the `read_skill` tool when a task actually matches. The whole index costs about 155 tokens.
+
+Three ship with the app:
+
+| Skill | Covers |
+| --- | --- |
+| Home Assistant automations | Triggers, conditions, actions, modes, the purpose-specific trigger syntax, and reading a rejection |
+| Home Assistant helpers, scenes and scripts | Choosing between a helper, a scene and a script; template helpers |
+| Home Assistant dashboards and cards | Views, card types, and safe dashboard editing |
+
+Add your own by dropping a Markdown file into `/config/hestia_skills/`. It needs a title line and a description line:
+
+```markdown
+# My house rules for naming
+Description: Use when creating or renaming any entity, helper or automation in this house.
+
+Everything goes in the guest_toilet area with a gt_ prefix.
+```
+
+A user skill with the same filename as a shipped one replaces it. Skills are re-scanned every 30 seconds, so a new file needs no restart.
+
+## Memory
+
+The agent can record durable facts with the `remember` tool. They go into `/config/hestia_facts.md` as a plain list and are injected into every request, so a later chat already knows your entity ids and how you like things named without rediscovering them.
+
+It is a normal file - read it, edit it, delete lines you disagree with. It is capped at 16 KB, and the tool refuses duplicates. The agent is instructed never to record secrets or credentials there.
+
+Check both are live at `/api/agent/status`:
+
+```json
+"skills": { "dirs": ["/config/hestia_skills", "..."], "count": 3, "names": ["Home Assistant automations", "..."] },
+"facts":  { "file": "/config/hestia_facts.md", "count": 0 }
+```
+
+## Progress and intent
+
+Every tool call carries a one-line `intent` written by the model, shown in italic under the result. That turns an opaque list of calls into something you can follow - you can see it is looking up entities before writing, rather than guessing.
+
+On multi-step work the agent can call `write_todos`, which renders as a checklist above the tool results: filled circles for done, a half circle for the current step, empty for pending.
+
+Both are advisory. A weak model may skip them.
+
+## Long conversations
+
+A conversation that grows too long degrades, and the server rejects one longer than 100 messages outright. Past 60 messages or about 120,000 characters, Hestia asks the model to compress the older turns into a brief - keeping the goal, the entity ids found and what already changed - and continues from there. You will see a note in the chat when it happens.
+
+The cut always lands on one of your messages, so no tool result is ever left orphaned. If the summarising call fails, the turn carries on uncompacted rather than erroring.
+
 ## Prompt queueing
 
 While the agent is replying, the message box stays open. Anything you send then is queued instead of being dropped, listed above the composer, and sent automatically one at a time in order once the current reply finishes. Each queued prompt has an x to remove it before it runs. The queue lives in the page, so a reload clears it, and the agent stops draining it if a request fails so the rest are not lost to a broken model.

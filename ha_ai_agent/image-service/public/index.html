@@ -383,6 +383,34 @@ button.delete:hover{background:var(--danger-hover)}
   max-height:260px;overflow:auto;
   font-size:11.5px;line-height:1.55;
 }
+/* The one-line reason a tool was called, so the log is followable. */
+.tool-intent{
+  margin-top:5px;padding-left:2px;
+  font-size:11.5px;color:var(--text-3);font-style:italic;
+}
+.todo-card{
+  align-self:flex-start;width:100%;max-width:min(680px,92%);
+  background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--r-sm);padding:11px 13px;
+}
+.todo-head{
+  font-size:11px;font-weight:650;letter-spacing:.03em;
+  text-transform:uppercase;color:var(--text-3);margin-bottom:7px;
+}
+.todo-card ul{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:5px}
+.todo-card li{
+  font-size:12.5px;line-height:1.45;color:var(--text-2);
+  padding-left:20px;position:relative;
+}
+.todo-card li::before{
+  position:absolute;left:0;top:0;
+  width:13px;text-align:center;color:var(--text-3);
+}
+.todo-card li.todo-pending::before{content:"○"}
+.todo-card li.todo-in_progress::before{content:"◐";color:var(--primary)}
+.todo-card li.todo-completed::before{content:"●";color:var(--ok-fg)}
+.todo-card li.todo-completed{color:var(--text-3);text-decoration:line-through}
+.todo-card li.todo-in_progress{color:var(--text);font-weight:600}
 
 /* ---------- composer ---------- */
 .composer{
@@ -497,7 +525,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.20</span>
+      <span class="version-badge">v1.1.21</span>
     </span>
   </div>
   <div class="session-bar">
@@ -607,7 +635,12 @@ function showMessage(role, text) {
     messagesEl.append(bubble);
     messagesEl.scrollTop = messagesEl.scrollHeight;
 }
-function showToolResult(name, result) {
+function showToolResult(name, result, intent) {
+    // Todos get their own card; a JSON dump of a checklist is unreadable.
+    if (name === 'write_todos' && Array.isArray(result?.todos)) {
+        showTodos(result.todos, intent);
+        return;
+    }
     const failed = callFailed(result);
     const wrap = document.createElement('div');
     wrap.className = 'tool-result' + (failed ? ' failed' : '');
@@ -618,7 +651,30 @@ function showToolResult(name, result) {
     pre.textContent = JSON.stringify(result, null, 2);
     details.append(summary, pre);
     wrap.append(details);
+    if (intent) {
+        const why = document.createElement('div');
+        why.className = 'tool-intent';
+        why.textContent = intent;
+        wrap.append(why);
+    }
     messagesEl.append(wrap);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+function showTodos(todos, intent) {
+    const card = document.createElement('div');
+    card.className = 'todo-card';
+    const heading = document.createElement('div');
+    heading.className = 'todo-head';
+    heading.textContent = intent || 'Plan';
+    const list = document.createElement('ul');
+    for (const todo of todos) {
+        const item = document.createElement('li');
+        item.className = 'todo-' + todo.status;
+        item.textContent = todo.content;
+        list.append(item);
+    }
+    card.append(heading, list);
+    messagesEl.append(card);
     messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 function autoGrow() {
@@ -921,6 +977,47 @@ const FAILED_CALL_LIMIT = 2;
 // Every call in a round failing is a model that is stuck rather than working, so stop
 // rather than let it spend the rest of the budget finding new ways to fail.
 const ERROR_STREAK_LIMIT = 5;
+// Compaction. The server rejects a conversation longer than 100 messages, and a long chat
+// degrades well before that, so older turns are replaced with a brief once either limit
+// approaches. The cut always lands on a user turn, so no tool result is orphaned.
+const COMPACT_AT_MESSAGES = 60;
+const COMPACT_AT_CHARS = 120000;
+const COMPACT_KEEP_TURNS = 8;
+
+function callIntent(call) {
+    try { return String(JSON.parse(call.function?.arguments || '{}').intent || '').trim(); }
+    catch { return ''; }
+}
+
+function conversationChars() {
+    return conversation.reduce((total, message) => total + JSON.stringify(message).length, 0);
+}
+
+async function maybeCompact() {
+    if (conversation.length <= COMPACT_AT_MESSAGES && conversationChars() <= COMPACT_AT_CHARS) return false;
+    let cut = Math.max(0, conversation.length - COMPACT_KEEP_TURNS);
+    while (cut < conversation.length && conversation[cut].role !== 'user') cut += 1;
+    if (cut === 0 || cut >= conversation.length) return false;
+    try {
+        const data = await postJson(endpoint('compact'), {
+            model: selectedModelId,
+            messages: conversation.slice(0, cut)
+        });
+        const summary = String(data.summary || '').trim();
+        if (!summary) return false;
+        const kept = conversation.slice(cut);
+        // Fold the brief into the first kept turn instead of inserting a new message, so the
+        // conversation never ends up with two user turns in a row.
+        conversation = [
+            { ...kept[0], content: 'Earlier in this chat, summarised:\n' + summary + '\n\n' + (kept[0].content || '') },
+            ...kept.slice(1)
+        ];
+        showMessage('system', 'Summarised the earlier part of this chat so it can keep going.');
+        return true;
+    } catch {
+        return false;   // compaction is an optimisation - never fail a turn over it
+    }
+}
 
 function callKey(call) {
     return (call.function?.name || '') + '|' + (call.function?.arguments || '');
@@ -944,6 +1041,7 @@ async function runAgent() {
     const failures = new Map();
     let errorStreak = 0;
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+        await maybeCompact();
         const data = await postJson(endpoint('chat'), {
             model: selectedModelId,
             messages: conversation
@@ -971,13 +1069,14 @@ async function runAgent() {
         let roundFailures = 0;
         for (const call of calls) {
             const key = callKey(call);
+            const intent = callIntent(call);
             const prior = failures.get(key);
             if (prior && prior.count >= FAILED_CALL_LIMIT) {
                 roundFailures += 1;
                 const notice = 'Identical call already failed ' + prior.count + ' times in this turn with: ' +
                     prior.summary + ' Repeating it cannot succeed. Change the arguments, or stop and report what you have.';
                 conversation.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: notice }) });
-                showToolResult(call.function?.name || 'tool', { ok: false, error: 'identical call already failed - not repeated' });
+                showToolResult(call.function?.name || 'tool', { ok: false, error: 'identical call already failed - not repeated' }, intent);
                 continue;
             }
             const result = await executeTool(call);
@@ -992,7 +1091,7 @@ async function runAgent() {
                 tool_call_id: call.id,
                 content: JSON.stringify(result)
             });
-            showToolResult(call.function?.name || 'tool', result);
+            showToolResult(call.function?.name || 'tool', result, intent);
         }
         errorStreak = roundFailures === calls.length ? errorStreak + 1 : 0;
         if (errorStreak >= ERROR_STREAK_LIMIT) {

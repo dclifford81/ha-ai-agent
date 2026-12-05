@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 
 const API_KEY = process.env.OPENROUTER_API_KEY || '';
@@ -102,8 +103,78 @@ const BASE_TOOL_DEFINITIONS = [
             description: 'Run Home Assistant configuration validation with ha core check.',
             parameters: { type: 'object', properties: {} }
         }
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'read_skill',
+            description: 'Load the full text of one of the skills listed in your instructions. Call it before starting work that skill covers - it holds the correct Home Assistant syntax and the traps that cause rejections.',
+            parameters: {
+                type: 'object',
+                properties: { name: { type: 'string', description: 'Skill name exactly as listed' } },
+                required: ['name']
+            }
+        }
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'remember',
+            description: 'Record a durable fact about this Home Assistant so later chats already know it. Use for stable things: entity ids, area names, naming conventions, how the user likes things done. Never for secrets, credentials, or one-off details.',
+            parameters: {
+                type: 'object',
+                properties: { fact: { type: 'string', description: 'One short line, e.g. "Guest toilet light is light.guest_toilet_light, area guest_toilet"' } },
+                required: ['fact']
+            }
+        }
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'write_todos',
+            description: 'Record the steps of a multi-step task so progress is visible to the user and you do not lose the thread. Send the complete list every time, with exactly one item in_progress while work remains.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    todos: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                content: { type: 'string', description: 'What the step is' },
+                                status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] }
+                            },
+                            required: ['content', 'status']
+                        }
+                    }
+                },
+                required: ['todos']
+            }
+        }
     }
 ];
+
+// Every tool call carries a one-line reason, which the UI shows above the result. It costs
+// the model a few tokens and turns an opaque list of calls into something readable.
+function withIntent(definition) {
+    const parameters = definition.function.parameters || { type: 'object', properties: {} };
+    return {
+        ...definition,
+        function: {
+            ...definition.function,
+            parameters: {
+                ...parameters,
+                properties: {
+                    intent: {
+                        type: 'string',
+                        description: "One short sentence, in the user's language, saying why you are making this call. Shown to the user."
+                    },
+                    ...(parameters.properties || {})
+                }
+            }
+        }
+    };
+}
 
 async function buildToolDefinitions() {
     const tools = [...BASE_TOOL_DEFINITIONS];
@@ -128,7 +199,7 @@ async function buildToolDefinitions() {
             console.warn('MCP server ' + url + ' unavailable: ' + error.message);
         }
     }
-    return tools;
+    return tools.map(withIntent);
 }
 
 const SYSTEM_PROMPT = [
@@ -177,11 +248,75 @@ function loadUserRules() {
 }
 
 function systemPrompt() {
+    const parts = [SYSTEM_PROMPT, DEFAULT_RULES];
+    const skills = skillIndex();
+    if (skills) parts.push(skills);
     const custom = loadUserRules();
-    const base = SYSTEM_PROMPT + ' ' + DEFAULT_RULES;
-    return custom
-        ? base + ' Additional rules set by the user, which take priority over anything above: ' + custom
-        : base;
+    if (custom) parts.push('Additional rules set by the user, which take priority over anything above: ' + custom);
+    const facts = loadFacts();
+    if (facts) parts.push('Facts already recorded about this Home Assistant. Trust these over re-deriving them: ' + facts);
+    return parts.join(' ');
+}
+
+// ---------- skills ----------
+// Progressive disclosure, the same idea Cherry uses: only each skill's name and one-line
+// description sit in the system prompt, and the full text is loaded by the model when a
+// task actually matches. That keeps Home Assistant domain knowledge available without
+// carrying it - or the MCP server's 80 KB of reference files - on every request.
+const SERVICE_DIR = path.dirname(fileURLToPath(import.meta.url));
+// User skills come first so a file in /config can override a shipped one of the same name.
+const SKILLS_DIRS = [path.join(CONFIG_ROOT, 'hestia_skills'), path.join(SERVICE_DIR, 'skills')];
+const SKILL_CACHE_MS = 30000;
+let skillCache = { expires: 0, skills: [] };
+
+function parseSkill(text, file) {
+    const name = text.match(/^#\s+(.+)$/m);
+    const description = text.match(/^Description:\s*(.+)$/m);
+    if (!name || !description) return null;
+    return { name: name[1].trim(), description: description[1].trim(), file, body: text };
+}
+
+function listSkills() {
+    if (skillCache.expires > Date.now()) return skillCache.skills;
+    const skills = [];
+    const taken = new Set();
+    for (const dir of SKILLS_DIRS) {
+        let entries = [];
+        try { entries = fs.readdirSync(dir); } catch { continue; }
+        for (const entry of entries) {
+            if (!/\.md$/i.test(entry) || taken.has(entry.toLowerCase())) continue;
+            try {
+                const parsed = parseSkill(fs.readFileSync(path.join(dir, entry), 'utf8'), path.join(dir, entry));
+                if (parsed) { taken.add(entry.toLowerCase()); skills.push(parsed); }
+            } catch { /* an unreadable skill is skipped, not fatal */ }
+        }
+    }
+    skills.sort((a, b) => a.name.localeCompare(b.name));
+    skillCache = { expires: Date.now() + SKILL_CACHE_MS, skills };
+    return skills;
+}
+
+function skillIndex() {
+    const skills = listSkills();
+    if (!skills.length) return '';
+    return 'Skills. Load the one that matches the task with read_skill(name) before you start writing anything:\n' +
+        skills.map((skill) => '- ' + skill.name + ': ' + skill.description).join('\n');
+}
+
+// ---------- facts ----------
+// Durable knowledge about this Home Assistant, written by the agent through remember and
+// readable and editable by the user. Unlike rules, this is what has been learned.
+const FACTS_FILE = path.join(CONFIG_ROOT, 'hestia_facts.md');
+const MAX_FACTS_BYTES = 16 * 1024;
+
+function loadFacts() {
+    try {
+        const text = fs.readFileSync(FACTS_FILE, 'utf8').trim();
+        if (!text) return '';
+        return Buffer.byteLength(text, 'utf8') > MAX_FACTS_BYTES ? truncateBytes(text, MAX_FACTS_BYTES) : text;
+    } catch {
+        return '';
+    }
 }
 
 function mcpServerName(index, toolName) {
@@ -481,6 +616,14 @@ function isRecommended(modelId) {
 const RETRY_STATUSES = [429, 500, 502, 503, 504];
 const RETRY_DELAYS_MS = [1500, 4000, 9000];
 
+// Used by /api/agent/compact to replace old turns with a brief.
+const COMPACT_PROMPT = [
+    'You compress a Home Assistant agent conversation so the work can continue.',
+    'Keep: the goal, entity ids and area names discovered, what was already changed and confirmed, and anything that failed with its exact error.',
+    'Drop: greetings, restated plans, and raw tool output that turned out not to matter.',
+    'Write terse notes, not prose. No preamble.'
+].join(' ');
+
 async function chatCompletion(body) {
     let status = 0;
     let message = 'OpenRouter request failed';
@@ -510,6 +653,43 @@ function commandEnvironment(includeSupervisorToken = false) {
 
 async function runTool(name, args) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Tool arguments must be an object');
+    // `intent` is for the user's benefit, not the tool's. Drop it before dispatch so it is
+    // never forwarded to an MCP server that would reject the unknown argument.
+    if (Object.prototype.hasOwnProperty.call(args, 'intent')) {
+        const { intent, ...rest } = args;
+        args = rest;
+    }
+
+    if (name === 'read_skill') {
+        const wanted = String(args.name || '').trim().toLowerCase();
+        const skills = listSkills();
+        const skill = skills.find((s) => s.name.toLowerCase() === wanted) ||
+            skills.find((s) => s.name.toLowerCase().includes(wanted));
+        if (!skill) {
+            return { ok: false, error: 'No skill named "' + args.name + '". Available: ' + skills.map((s) => s.name).join('; ') };
+        }
+        return { ok: true, skill: skill.name, content: skill.body };
+    }
+
+    if (name === 'remember') {
+        const fact = String(args.fact || '').trim().replace(/\s+/g, ' ');
+        if (!fact) throw new Error('A fact is required');
+        if (fact.length > 500) throw new Error('Keep a fact under 500 characters');
+        const existing = loadFacts();
+        if (existing.includes(fact)) return { ok: true, stored: false, reason: 'Already recorded' };
+        fs.mkdirSync(path.dirname(FACTS_FILE), { recursive: true });
+        fs.appendFileSync(FACTS_FILE, (existing ? '' : '# Hestia facts\n\n') + '- ' + fact + '\n', 'utf8');
+        return { ok: true, stored: true, file: FACTS_FILE };
+    }
+
+    if (name === 'write_todos') {
+        const todos = (Array.isArray(args.todos) ? args.todos : []).slice(0, 30).map((todo) => ({
+            content: String(todo?.content || '').slice(0, 300),
+            status: ['pending', 'in_progress', 'completed'].includes(todo?.status) ? todo.status : 'pending'
+        })).filter((todo) => todo.content);
+        if (!todos.length) throw new Error('At least one todo is required');
+        return { ok: true, todos };
+    }
 
     if (name === 'list_files') {
         const directory = rootsForPath(args.path || CONFIG_ROOT);
@@ -605,6 +785,15 @@ function register(app) {
                 file: RULES_FILE,
                 custom: loadUserRules().length > 0,
                 builtin: DEFAULT_RULES.length > 0
+            },
+            skills: {
+                dirs: SKILLS_DIRS,
+                count: listSkills().length,
+                names: listSkills().map((skill) => skill.name)
+            },
+            facts: {
+                file: FACTS_FILE,
+                count: loadFacts().split('\n').filter((line) => line.trim().startsWith('- ')).length
             }
         });
     });
@@ -664,6 +853,35 @@ function register(app) {
                 call.approval_token = approvalToken;
             }
             res.json({ message: assistant, finishReason: payload.choices?.[0]?.finish_reason || '' });
+        } catch (error) {
+            res.status(502).json({ error: error.name === 'TimeoutError' ? 'OpenRouter request timed out' : error.message });
+        }
+    });
+
+    // Context compaction: once a conversation is long, older turns are replaced with a
+    // brief, so the model keeps the goal, the entity ids and what already changed without
+    // carrying every raw tool result forever.
+    app.post('/api/agent/compact', async (req, res) => {
+        if (!API_KEY) return res.status(503).json({ error: 'Set openrouter_api_key in the add-on Configuration tab' });
+        const model = req.body?.model;
+        if (typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}$/.test(model)) {
+            return res.status(400).json({ error: 'Choose a valid model from the model list' });
+        }
+        let messages;
+        try { messages = normalizeMessages(req.body.messages); }
+        catch (error) { return res.status(400).json({ error: error.message }); }
+        if (!messages.length) return res.json({ summary: '' });
+        try {
+            const result = await chatCompletion({
+                model,
+                messages: [
+                    { role: 'system', content: COMPACT_PROMPT },
+                    ...messages,
+                    { role: 'user', content: 'Write the brief now, as terse notes.' }
+                ]
+            });
+            if (!result.ok) return res.status(502).json({ error: result.message });
+            res.json({ summary: String(result.payload.choices?.[0]?.message?.content || '').trim() });
         } catch (error) {
             res.status(502).json({ error: error.name === 'TimeoutError' ? 'OpenRouter request timed out' : error.message });
         }

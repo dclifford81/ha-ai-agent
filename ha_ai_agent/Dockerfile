@@ -37,8 +37,8 @@ COPY run.sh /run.sh
 RUN chmod +x /run.sh /opt/image-service/server.mjs
 
 ARG BUILD_VERSION=dev
-LABEL org.opencontainers.image.title="Home Assistant AI Agent" \
-    org.opencontainers.image.description="OpenRouter powered assistant for Home Assistant configuration" \
+LABEL org.opencontainers.image.title="Hestia" \
+    org.opencontainers.image.description="OpenRouter powered chat agent for Home Assistant, with MCP server support" \
     org.opencontainers.image.licenses="MIT" \
     org.opencontainers.image.version="$BUILD_VERSION"
 
