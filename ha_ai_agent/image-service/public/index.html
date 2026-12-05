@@ -30,12 +30,6 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
 .filter-chip:hover{border-color:#5a6ed2;color:#eef0f3}
 .filter-chip input{margin:0;width:11px;height:11px;accent-color:#1769aa}
 .filter-chip input:checked{color:#eef0f3}
-.combobox{position:relative;flex:1}
-#model-list{position:absolute;top:100%;left:0;right:0;max-height:260px;overflow-y:auto;border:1px solid #414853;border-top:none;border-radius:0 0 8px 8px;background:#20242a;z-index:10;display:none;box-shadow:0 4px 12px rgba(0,0,0,0.3)}
-.model-option{padding:8px 10px;cursor:pointer;border-bottom:1px solid #353b45;font-size:13px}
-.model-option:last-child{border-bottom:none}
-.model-option:hover,.model-option.focused{background:#303743;color:#fff}
-.model-option.selected{background:#1769aa;color:#fff}
 .model-row button{white-space:nowrap}
 .notice{display:none;margin:12px auto;padding:10px 14px;max-width:900px;width:calc(100% - 24px);border:1px solid #8a6432;background:#362b1c;color:#f2d3a4;border-radius:8px;font-size:13px}
 #messages{flex:1;overflow:auto;padding:22px max(18px,calc((100% - 980px)/2));display:flex;flex-direction:column;gap:14px}
@@ -76,13 +70,10 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
   </div>
 </header>
 <div class="model-row">
-  <label for="model-input">Model</label>
   <label class="filter-chip"><input type="checkbox" id="filter-free" checked> Free</label>
   <label class="filter-chip"><input type="checkbox" id="filter-paid" checked> Paid</label>
-  <div class="combobox">
-    <input id="model-input" type="text" placeholder="Type to filter models (name or free)" autocomplete="off" autocapitalize="none" spellcheck="false">
-    <div id="model-list" class="model-list"></div>
-  </div>
+  <label for="model">Model</label>
+  <select id="model" aria-label="OpenRouter model"><option>Loading models…</option></select>
   <span id="model-hint" style="font-size:11px;color:#9099a6"></span>
 </div>
 <div id="notice" class="notice" role="status"></div>
@@ -105,8 +96,7 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
 const baseUrl = new URL('./', location.href);
 const endpoint = (path) => new URL('api/agent/' + path, baseUrl).toString();
 const messagesEl = document.getElementById('messages');
-const modelInput = document.getElementById('model-input');
-const modelListEl = document.getElementById('model-list');
+const modelEl = document.getElementById('model');
 const modelHintEl = document.getElementById('model-hint');
 const sessionEl = document.getElementById('session');
 const newSessionButton = document.getElementById('new-session');
@@ -165,7 +155,7 @@ function setBusy(value) {
     deleteSessionButton.disabled = value;
     sendButton.disabled = value;
     promptEl.disabled = value;
-    modelInput.disabled = value;
+    modelEl.disabled = value;
     sessionEl.disabled = value;
     document.getElementById('upload').disabled = value;
     sendButton.textContent = value ? 'Working…' : 'Send';
@@ -254,7 +244,7 @@ function switchSession(id) {
     renderSessionSelect();
     const sess = sessions[id];
     conversation = sess.messages.slice();
-    modelInput.value = sess.model || '';
+    modelEl.value = sess.model || '';
     selectedModelId = sess.model || null;
     localStorage.setItem('ha-agent-model', sess.model || '');
     messagesEl.replaceChildren();
@@ -275,7 +265,7 @@ function newSession() {
     saveSessions();
     renderSessionSelect();
     conversation = [];
-    modelInput.value = '';
+    modelEl.value = '';
     selectedModelId = null;
     messagesEl.replaceChildren();
     showMessage('system', 'New conversation. Choose a model and ask about your Home Assistant setup.');
@@ -314,7 +304,7 @@ async function loadModels() {
             setNotice('OpenRouter is not configured yet. Add openrouter_api_key in the Home Assistant add-on Configuration tab, then restart the add-on.');
             sendButton.disabled = true;
             promptEl.disabled = true;
-            modelInput.disabled = true;
+            modelEl.disabled = true;
             sessionEl.disabled = true;
             newSessionButton.disabled = true;
             deleteSessionButton.disabled = true;
@@ -325,67 +315,59 @@ async function loadModels() {
         if (!response.ok) throw new Error(data.error || 'Could not load OpenRouter models');
         const models = Array.isArray(data.models) ? data.models : [];
         if (!models.length) throw new Error('OpenRouter returned no models with tool support');
-        modelInput.disabled = false;
+        modelEl.disabled = false;
         availableModels = models;
-        modelListEl.replaceChildren();
+        modelEl.replaceChildren();
         for (const model of models) {
             const totalPrice = (Number(model.promptPrice) || 0) + (Number(model.completionPrice) || 0);
             const isFree = totalPrice === 0;
             const typeTag = isFree ? 'free' : 'paid';
             const priceLabel = isFree ? 'free' : '$' + (Number(model.promptPrice) || 0).toFixed(4) + ' prompt / $' + (Number(model.completionPrice) || 0).toFixed(4) + ' completion';
             const label = model.name + ' — ' + model.id + ' (' + typeTag + ')' + (model.supportsImage ? ' 👁' : '');
-            const div = document.createElement('div');
-            div.className = 'model-option';
-            div.dataset.id = model.id;
-            div.dataset.type = isFree ? 'free' : 'paid';
-            div.dataset.search = (model.name + ' ' + model.id + ' ' + typeTag + ' ' + priceLabel + (model.supportsImage ? ' vision' : '')).toLowerCase();
-            div.textContent = label;
-            div.addEventListener('click', () => selectModel(model.id, label));
-            modelListEl.append(div);
+            const option = document.createElement('option');
+            option.value = model.id;
+            option.textContent = label;
+            option.dataset.type = isFree ? 'free' : 'paid';
+            modelEl.append(option);
         }
-        const preferred = localStorage.getItem('ha-agent-model') || status.defaultModel;
+        const sess = sessions[currentSessionId];
+        const nemotron = models.find((m) => m.supportsImage && (Number(m.promptPrice) || 0) === 0 && /nemotron.*vl/i.test(m.name + ' ' + m.id));
         selectedModelId = null;
-        if (preferred && models.some((m) => m.id === preferred)) {
-            const pm = models.find((m) => m.id === preferred);
-            selectModel(preferred, pm.name + ' — ' + pm.id + ' (' + ((Number(pm.promptPrice)||0)+(Number(pm.completionPrice)||0)===0 ? 'free' : 'paid') + (pm.supportsImage ? ' 👁' : '') + ')');
-        } else {
-            const sess = sessions[currentSessionId];
-            if (sess && sess.model && models.some((m) => m.id === sess.model)) {
-                const sm = models.find((m) => m.id === sess.model);
-                selectModel(sess.model, sm.name + ' — ' + sm.id + ' (' + ((Number(sm.promptPrice)||0)+(Number(sm.completionPrice)||0)===0 ? 'free' : 'paid') + (sm.supportsImage ? ' 👁' : '') + ')');
-            }
+        if (sess && sess.model && models.some((m) => m.id === sess.model)) {
+            modelEl.value = sess.model;
+            selectedModelId = sess.model;
+        } else if (nemotron) {
+            modelEl.value = nemotron.id;
+            selectedModelId = nemotron.id;
+            modelHintEl.textContent = 'Default (vision/free): ' + nemotron.id;
+        } else if (models.length) {
+            modelEl.value = models[0].id;
+            selectedModelId = models[0].id;
         }
-        modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : 'Type above to filter';
-        modelListEl.style.display = 'none';
+        modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : '—';
+        modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : '—';
     } catch (error) {
         setNotice(error.message);
         sendButton.disabled = true;
     }
 }
-function selectModel(id, label) {
+function selectModel(id) {
     selectedModelId = id;
-    modelInput.value = label;
     localStorage.setItem('ha-agent-model', id);
     modelHintEl.textContent = 'Selected: ' + id;
-    modelListEl.style.display = 'none';
     updateSession();
 }
-function filterModels() {
-    const needle = (modelInput.value || '').trim().toLowerCase();
+async function executeTool(call) {
     const freeChecked = document.getElementById('filter-free').checked;
     const paidChecked = document.getElementById('filter-paid').checked;
     let visibleCount = 0;
-    for (const opt of modelListEl.children) {
+    for (const opt of modelEl.options) {
         const typeMatch = (opt.dataset.type === 'free' && freeChecked) || (opt.dataset.type === 'paid' && paidChecked);
-        const textMatch = !needle || opt.dataset.search.includes(needle);
-        const match = typeMatch && textMatch;
-        opt.style.display = match ? '' : 'none';
-        if (match) visibleCount++;
+        opt.style.display = typeMatch ? '' : 'none';
+        if (typeMatch) visibleCount++;
     }
-    modelListEl.style.display = visibleCount > 0 ? '' : 'none';
-    if (!needle && modelListEl.children.length > 0) {
-        modelListEl.style.display = 'none';
-    }
+    modelEl.disabled = visibleCount === 0;
+    modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : '—';
 }
 async function executeTool(call) {
     const name = call.function && call.function.name;
@@ -505,27 +487,11 @@ promptEl.addEventListener('keydown', (event) => {
         sendMessage();
     }
 });
-modelInput.addEventListener('input', filterModels);
-modelInput.addEventListener('focus', () => { filterModels(); modelListEl.style.display = ''; });
-modelInput.addEventListener('blur', () => { setTimeout(() => { modelListEl.style.display = 'none'; }, 150); });
-modelInput.addEventListener('keydown', (event) => {
-    const opts = Array.from(modelListEl.children).filter((o) => o.style.display !== 'none');
-    if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        const idx = Math.max(0, Math.min(opts.length - 1, (opts.findIndex((o) => o.classList.contains('focused')) || -1) + 1));
-        opts.forEach((o) => o.classList.remove('focused'));
-        if (opts[idx]) opts[idx].classList.add('focused');
-    } else if (event.key === 'ArrowUp') {
-        event.preventDefault();
-        const idx = Math.max(0, Math.min(opts.length - 1, (opts.findIndex((o) => o.classList.contains('focused')) || 0) - 1));
-        opts.forEach((o) => o.classList.remove('focused'));
-        if (opts[idx]) opts[idx].classList.add('focused');
-    } else if (event.key === 'Enter') {
-        const focused = opts.find((o) => o.classList.contains('focused'));
-        if (focused) selectModel(focused.dataset.id, focused.textContent);
-    } else if (event.key === 'Escape') {
-        modelListEl.style.display = 'none';
-    }
+modelEl.addEventListener('change', () => {
+    selectedModelId = modelEl.value || null;
+    localStorage.setItem('ha-agent-model', selectedModelId);
+    modelHintEl.textContent = 'Selected: ' + selectedModelId;
+    updateSession();
 });
 sessionEl.addEventListener('change', () => switchSession(sessionEl.value));
 newSessionButton.addEventListener('click', newSession);
@@ -533,8 +499,8 @@ deleteSessionButton.addEventListener('click', () => deleteSession(currentSession
 document.getElementById('filter-free').addEventListener('change', filterModels);
 document.getElementById('filter-paid').addEventListener('change', filterModels);
 document.addEventListener('click', (event) => {
-    if (!modelInput.contains(event.target) && !modelListEl.contains(event.target)) {
-        modelListEl.style.display = 'none';
+    if (!modelEl.contains(event.target)) {
+        // select element handles its own dropdown
     }
 });
 loadSessions();
