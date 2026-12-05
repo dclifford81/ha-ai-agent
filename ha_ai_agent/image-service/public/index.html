@@ -525,7 +525,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.23</span>
+      <span class="version-badge">v1.1.24</span>
     </span>
   </div>
   <div class="session-bar">
@@ -751,16 +751,32 @@ function loadSessions() {
         currentSessionId = null;
         for (const id of Object.keys(sessions)) { currentSessionId = id; break; }
     }
-    if (!currentSessionId) {
-        const id = uuid();
-        sessions[id] = { id, title: 'New chat', updatedAt: Date.now(), messages: [], model: '' };
-        currentSessionId = id;
-    }
-    saveSessions();
+    if (!currentSessionId) currentSessionId = createDraftSession();
+    // Deliberately no save here: an untouched new chat is not written to storage.
     renderSessionSelect();
 }
+// A new chat starts as a draft. It lives in memory so the UI has something to talk to, but
+// it is only written to storage once something is actually asked in it.
+function createDraftSession() {
+    const id = uuid();
+    sessions[id] = { id, title: 'New chat', updatedAt: Date.now(), messages: [], model: '', draft: true };
+    return id;
+}
+function promoteDraft() {
+    const sess = sessions[currentSessionId];
+    if (!sess || !sess.draft) return;
+    delete sess.draft;
+    saveSessions();
+}
 function saveSessions() {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ sessions, current: currentSessionId })); } catch { }
+    try {
+        const persistable = {};
+        for (const [id, sess] of Object.entries(sessions)) {
+            if (!sess.draft) persistable[id] = sess;
+        }
+        const current = persistable[currentSessionId] ? currentSessionId : (Object.keys(persistable)[0] || null);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ sessions: persistable, current }));
+    } catch { }
 }
 function renderSessionSelect() {
     sessionEl.replaceChildren();
@@ -796,11 +812,9 @@ function switchSession(id) {
     promptEl.focus();
 }
 function newSession() {
-    const id = uuid();
     const model = defaultModelId() || '';
-    sessions[id] = { id, title: 'New chat', updatedAt: Date.now(), messages: [], model };
-    currentSessionId = id;
-    saveSessions();
+    currentSessionId = createDraftSession();
+    sessions[currentSessionId].model = model;
     renderSessionSelect();
     conversation = [];
     revealFilterFor(model);
@@ -810,12 +824,14 @@ function newSession() {
     promptEl.focus();
 }
 function deleteSession(id) {
-    if (Object.keys(sessions).length <= 1) { setNotice('Keep at least one chat.'); return; }
-    if (id === currentSessionId) {
-        const others = Object.keys(sessions).filter(k => k !== id).sort((a, b) => sessions[b].updatedAt - sessions[a].updatedAt);
-        currentSessionId = others[0];
-    }
     delete sessions[id];
+    const remaining = Object.keys(sessions);
+    if (!remaining.length) {
+        // Deleting the last chat leaves a fresh one ready rather than refusing.
+        currentSessionId = createDraftSession();
+    } else if (!remaining.includes(currentSessionId)) {
+        currentSessionId = remaining.sort((a, b) => sessions[b].updatedAt - sessions[a].updatedAt)[0];
+    }
     saveSessions();
     renderSessionSelect();
     switchSession(currentSessionId);
@@ -1109,6 +1125,8 @@ async function runAgent() {
 async function sendMessage() {
     const text = promptEl.value.trim();
     if (!text && !uploadedFiles.length) return;
+    // Asking something is what turns a draft chat into a stored one.
+    promoteDraft();
     promptEl.value = '';
     autoGrow();
     // Everything goes through the queue, so there is exactly one consumer and
