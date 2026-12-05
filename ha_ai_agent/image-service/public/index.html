@@ -13,11 +13,14 @@ button,a,.model-row select,.model-row input{border-radius:8px}
 button{border:1px solid #3b414b;background:#252a32;color:#eef0f3;padding:9px 13px;cursor:pointer}
 button:hover{background:#303743}
 button:disabled{opacity:.5;cursor:default}
+button.delete{background:#592d2e;border-color:#804d4f;color:#ff8a8a}
+button.delete:hover{background:#6a3a3c}
 a{color:#c5dcff;text-decoration:none}
 .top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 20px;background:#20242a;border-bottom:1px solid #353b45}
 h1{font-size:17px;margin:0 0 3px;font-weight:650}
 .sub{font-size:12px;color:#a4acb8}
-
+.session-bar{display:flex;align-items:center;gap:8px}
+.session-bar select{background:#20242a;color:#eef0f3;border:1px solid #414853;padding:7px 9px;min-width:170px}
 .model-row{display:flex;align-items:center;gap:10px;padding:12px 20px;border-bottom:1px solid #353b45}
 .model-row label{font-size:12px;color:#b8c0cb}
 .model-row input,.model-row select{min-width:0;background:#20242a;color:#eef0f3;border:1px solid #414853;padding:8px 10px}
@@ -55,14 +58,18 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
 <body>
 <header class="top">
   <div><h1>Home Assistant AI Agent</h1><div class="sub">Choose an OpenRouter model. The agent can inspect /config and asks before edits or commands.</div></div>
-  
+  <div class="session-bar">
+    <select id="session" aria-label="Chat"></select>
+    <button id="new-session" type="button">New chat</button>
+    <button id="delete-session" class="delete" type="button">Delete</button>
+  </div>
 </header>
 <div class="model-row">
   <label for="model-search">Find</label>
-  <input id="model-search" type="search" placeholder="Filter models" autocomplete="off">
+  <input id="model-search" type="search" placeholder="Filter models (name or free)" autocomplete="off">
   <label for="model">Model</label>
   <select id="model" aria-label="OpenRouter model"><option>Loading models…</option></select>
-  <button id="new-chat" type="button">New chat</button>
+  <button id="new-chat" type="button" style="display:none">New chat</button>
 </div>
 <div id="notice" class="notice" role="status"></div>
 <main id="messages" aria-live="polite">
@@ -77,7 +84,7 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
       <textarea id="prompt" placeholder="Ask about your Home Assistant setup…" rows="2"></textarea>
       <button id="send" type="button">Send</button>
     </div>
-    <div class="footnote">Prompts and files you ask the agent to read are sent to the selected provider through OpenRouter.</div>
+    <div class="footnote">Prompts and files you ask the agent to read are sent to the selected provider through OpenRouter. Chats are saved in your browser (localStorage) and survive page reloads.</div>
   </div>
 </div>
 <script>
@@ -85,13 +92,19 @@ const baseUrl = new URL('./', location.href);
 const endpoint = (path) => new URL('api/agent/' + path, baseUrl).toString();
 const messagesEl = document.getElementById('messages');
 const modelEl = document.getElementById('model');
+const sessionEl = document.getElementById('session');
 const searchEl = document.getElementById('model-search');
 const promptEl = document.getElementById('prompt');
 const sendButton = document.getElementById('send');
-const newChatButton = document.getElementById('new-chat');
+const newSessionButton = document.getElementById('new-session');
+const deleteSessionButton = document.getElementById('delete-session');
 const noticeEl = document.getElementById('notice');
 const fileInput = document.getElementById('file-input');
 const attachmentsEl = document.getElementById('attachments');
+
+const STORAGE_KEY = 'ha-agent-sessions';
+let sessions = {};
+let currentSessionId = null;
 let conversation = [];
 let uploadedPaths = [];
 let busy = false;
@@ -124,14 +137,16 @@ function showToolResult(name, result) {
 }
 function setBusy(value) {
     busy = value;
-    newChatButton.disabled = value;
+    newSessionButton.disabled = value;
+    deleteSessionButton.disabled = value;
     sendButton.disabled = value;
     promptEl.disabled = value;
     modelEl.disabled = value;
+    sessionEl.disabled = value;
     document.getElementById('upload').disabled = value;
     sendButton.textContent = value ? 'Working…' : 'Send';
 }
-async function postJson(url, body) {
+function postJson(url, body) {
     const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -174,6 +189,97 @@ function approvalCard(name, args) {
         messagesEl.scrollTop = messagesEl.scrollHeight;
     });
 }
+function loadSessions() {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            sessions = parsed.sessions || {};
+            currentSessionId = parsed.current;
+        }
+    } catch { sessions = {}; currentSessionId = null; }
+    if (!currentSessionId || !sessions[currentSessionId]) {
+        currentSessionId = null;
+        for (const id of Object.keys(sessions)) { currentSessionId = id; break; }
+    }
+    if (!currentSessionId) {
+        const id = crypto.randomUUID();
+        sessions[id] = { id, title: 'New chat', updatedAt: Date.now(), messages: [], model: '' };
+        currentSessionId = id;
+    }
+    saveSessions();
+    renderSessionSelect();
+}
+function saveSessions() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ sessions, current: currentSessionId })); } catch { }
+}
+function renderSessionSelect() {
+    sessionEl.replaceChildren();
+    const ordered = Object.values(sessions).sort((a, b) => b.updatedAt - a.updatedAt);
+    for (const sess of ordered) {
+        const option = document.createElement('option');
+        option.value = sess.id;
+        option.textContent = (sess.title || 'New chat');
+        sessionEl.append(option);
+    }
+    sessionEl.value = currentSessionId;
+}
+function switchSession(id) {
+    currentSessionId = id;
+    saveSessions();
+    renderSessionSelect();
+    const sess = sessions[id];
+    conversation = sess.messages.slice();
+    modelEl.value = sess.model || '';
+    localStorage.setItem('ha-agent-model', sess.model || '');
+    messagesEl.replaceChildren();
+    if (conversation.length === 0) {
+        showMessage('system', 'New conversation. Choose a model and ask about your Home Assistant setup.');
+    } else {
+        for (const m of conversation) {
+            if (m.role === 'user') showMessage('user', m.content);
+            else if (m.role === 'assistant' && m.content) showMessage('assistant', m.content);
+        }
+    }
+    promptEl.focus();
+}
+function newSession() {
+    const id = crypto.randomUUID();
+    sessions[id] = { id, title: 'New chat', updatedAt: Date.now(), messages: [], model: '' };
+    currentSessionId = id;
+    saveSessions();
+    renderSessionSelect();
+    conversation = [];
+    modelEl.value = '';
+    messagesEl.replaceChildren();
+    showMessage('system', 'New conversation. Choose a model and ask about your Home Assistant setup.');
+    promptEl.focus();
+}
+function deleteSession(id) {
+    if (Object.keys(sessions).length <= 1) { setNotice('Keep at least one chat.'); return; }
+    if (id === currentSessionId) {
+        const others = Object.keys(sessions).filter(k => k !== id).sort((a, b) => sessions[b].updatedAt - sessions[a].updatedAt);
+        currentSessionId = others[0];
+    }
+    delete sessions[id];
+    saveSessions();
+    renderSessionSelect();
+    switchSession(currentSessionId);
+}
+function sessionTitleFrom(text) { return text.slice(0, 40) + (text.length > 40 ? '…' : ''); }
+function updateSession() {
+    const sess = sessions[currentSessionId];
+    if (!sess) return;
+    sess.messages = conversation.slice();
+    sess.model = modelEl.value;
+    sess.updatedAt = Date.now();
+    if (sess.title === 'New chat') {
+        const first = conversation.find((m) => m.role === 'user');
+        if (first) sess.title = sessionTitleFrom(first.content);
+    }
+    renderSessionSelect();
+    saveSessions();
+}
 async function loadModels() {
     try {
         const statusResponse = await fetch(endpoint('status'));
@@ -183,6 +289,9 @@ async function loadModels() {
             sendButton.disabled = true;
             promptEl.disabled = true;
             modelEl.disabled = true;
+            sessionEl.disabled = true;
+            newSessionButton.disabled = true;
+            deleteSessionButton.disabled = true;
             return;
         }
         const response = await fetch(endpoint('models'));
@@ -204,6 +313,8 @@ async function loadModels() {
         }
         const preferred = localStorage.getItem('ha-agent-model') || status.defaultModel;
         if (preferred && models.some((model) => model.id === preferred)) modelEl.value = preferred;
+        const sess = sessions[currentSessionId];
+        if (sess && sess.model && models.some((model) => model.id === sess.model)) modelEl.value = sess.model;
         modelEl.disabled = false;
         searchEl.addEventListener('input', filterModels);
     } catch (error) {
@@ -281,6 +392,7 @@ async function sendMessage() {
     attachmentsEl.replaceChildren();
     conversation.push({ role: 'user', content });
     showMessage('user', content);
+    updateSession();
     promptEl.value = '';
     setNotice('', false);
     setBusy(true);
@@ -290,6 +402,7 @@ async function sendMessage() {
         showMessage('system', 'Request failed: ' + error.message);
     } finally {
         setBusy(false);
+        updateSession();
         promptEl.focus();
     }
 }
@@ -320,15 +433,11 @@ promptEl.addEventListener('keydown', (event) => {
         sendMessage();
     }
 });
-modelEl.addEventListener('change', () => localStorage.setItem('ha-agent-model', modelEl.value));
-newChatButton.addEventListener('click', () => {
-    conversation = [];
-    uploadedPaths = [];
-    attachmentsEl.replaceChildren();
-    messagesEl.replaceChildren();
-    showMessage('system', 'New conversation. Choose a model and ask about your Home Assistant setup.');
-    promptEl.focus();
-});
+modelEl.addEventListener('change', () => { localStorage.setItem('ha-agent-model', modelEl.value); updateSession(); });
+sessionEl.addEventListener('change', () => switchSession(sessionEl.value));
+newSessionButton.addEventListener('click', newSession);
+deleteSessionButton.addEventListener('click', () => deleteSession(currentSessionId));
+loadSessions();
 loadModels();
 </script>
 </body>
