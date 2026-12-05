@@ -48,6 +48,7 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
 .compose-inner{max-width:980px;margin:auto}
 #attachments{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
 .attachment{font-size:12px;color:#bfccdc;background:#2a3039;border-radius:99px;padding:5px 9px}
+.attachment.image{color:#c5dcff;border:1px solid #5a6ed2}
 .composer-box{display:flex;align-items:flex-end;gap:9px}
 #prompt{flex:1;min-height:48px;max-height:180px;resize:vertical;background:#171a1f;color:#fff;border:1px solid #424a56;border-radius:9px;padding:12px}
 #send{background:#1769aa;border-color:#287fbe;min-width:78px}
@@ -114,7 +115,8 @@ const STORAGE_KEY = 'ha-agent-sessions';
 let sessions = {};
 let currentSessionId = null;
 let conversation = [];
-let uploadedPaths = [];
+let uploadedFiles = []; // {path, name, type}
+let availableModels = [];
 let selectedModelId = null;
 let busy = false;
 
@@ -316,8 +318,9 @@ async function loadModels() {
             const priceLabel = isFree ? 'free' : '$' + (Number(model.promptPrice) || 0).toFixed(4) + ' prompt / $' + (Number(model.completionPrice) || 0).toFixed(4) + ' completion';
             const option = document.createElement('option');
             option.value = model.id;
-            option.textContent = model.name + ' — ' + model.id + ' (' + typeTag + ')';
-            option.dataset.search = (model.name + ' ' + model.id + ' ' + typeTag + ' ' + priceLabel).toLowerCase();
+            const visionBadge = model.supportsImage ? ' 👁' : '';
+            option.textContent = model.name + ' — ' + model.id + ' (' + typeTag + ')' + visionBadge;
+            option.dataset.search = (model.name + ' ' + model.id + ' ' + typeTag + ' ' + priceLabel + (model.supportsImage ? ' vision' : '')).toLowerCase();
             modelEl.append(option);
         }
         const preferred = localStorage.getItem('ha-agent-model') || status.defaultModel;
@@ -332,6 +335,7 @@ async function loadModels() {
             selectedModelId = sess.model;
         }
         modelEl.disabled = false;
+        availableModels = models;
         modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : 'Type above to filter';
         filterInputEl.addEventListener('input', filterModels);
     } catch (error) {
@@ -399,15 +403,31 @@ async function runAgent() {
 async function sendMessage() {
     if (busy) return;
     const prompt = promptEl.value.trim();
-    if (!prompt && !uploadedPaths.length) return;
+    if (!prompt && !uploadedFiles.length) return;
     const model = selectedModelId;
     if (!model) return setNotice('Choose a model from the list.');
     let content = prompt;
-    if (uploadedPaths.length) {
-        content += (content ? '\n\n' : '') + 'Uploaded files (use read_file to inspect supported text files):\n' +
-            uploadedPaths.map((file) => '- ' + file).join('\n');
+    const hasImages = uploadedFiles.some((f) => (f.type || '').startsWith('image/'));
+    if (hasImages) {
+        const selectedModel = availableModels.find((m) => m.id === selectedModelId);
+        if (selectedModel && !selectedModel.supportsImage) {
+            const visionModels = availableModels.filter((m) => m.supportsImage);
+            if (visionModels.length) {
+                selectedModelId = visionModels[0].id;
+                modelEl.value = selectedModelId;
+                modelHintEl.textContent = 'Switched to vision model: ' + selectedModelId;
+                localStorage.setItem('ha-agent-model', selectedModelId);
+                setNotice('Image attached — switched to vision-capable model ' + selectedModelId, true);
+            } else {
+                return setNotice('Image attached but no vision-capable model available. Choose a model that supports image input.');
+            }
+        }
     }
-    uploadedPaths = [];
+    if (uploadedFiles.length) {
+        content += (content ? '\n\n' : '') + 'Uploaded files:\n' +
+            uploadedFiles.map((f) => '- ' + f.name).join('\n');
+    }
+    uploadedFiles = [];
     attachmentsEl.replaceChildren();
     conversation.push({ role: 'user', content });
     showMessage('user', content);
@@ -432,10 +452,11 @@ async function uploadFiles(files) {
         const response = await fetch(new URL('upload', baseUrl), { method: 'POST', body: form });
         const data = await response.json().catch(() => ({}));
         if (!response.ok || !data.success) throw new Error(data.error || 'Upload failed for ' + file.name);
-        uploadedPaths.push(data.path);
+        uploadedFiles.push({ path: data.path, name: file.name, type: file.type || '' });
         const chip = document.createElement('span');
-        chip.className = 'attachment';
+        chip.className = 'attachment' + ((file.type || '').startsWith('image/') ? ' image' : '');
         chip.textContent = file.name;
+        chip.title = file.type || 'unknown type';
         attachmentsEl.append(chip);
     }
 }

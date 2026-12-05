@@ -304,7 +304,8 @@ async function getModels() {
             name: model.name || model.id,
             contextLength: model.context_length || null,
             promptPrice: model.pricing?.prompt || null,
-            completionPrice: model.pricing?.completion || null
+            completionPrice: model.pricing?.completion || null,
+            supportsImage: Array.isArray(model.architecture?.input_modalities) && model.architecture.input_modalities.includes('image')
         }))
     };
     return modelCache.data;
