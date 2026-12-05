@@ -1,8 +1,8 @@
 ---
-name: Home Assistant AI Agent
-version: "1.1.17"
+name: Hestia
+version: "1.1.18"
 slug: ha_ai_agent
-description: An OpenRouter powered assistant for Home Assistant configuration
+description: An OpenRouter powered chat agent for Home Assistant, with MCP server support
 init: false
 
 arch:
@@ -11,8 +11,8 @@ arch:
 
 ingress: true
 ingress_port: 7680
-panel_icon: mdi:robot
-panel_title: Home Assistant AI Agent
+panel_icon: mdi:home-heart
+panel_title: Hestia
 panel_admin: true
 
 options:

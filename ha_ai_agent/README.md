@@ -1,4 +1,4 @@
-# Home Assistant AI Agent
+# Hestia
 
 A standalone Home Assistant app with a custom agent powered by OpenRouter. Choose a tool-capable model in the panel to inspect Home Assistant configuration, validate it, and propose changes.
 
@@ -14,14 +14,14 @@ Prompts, selected files and tool results are sent to the model provider through 
 
 ## Install locally
 
-On Home Assistant OS, access the local apps folder through Samba share or Terminal & SSH. Copy this app folder to /local_apps/ha_ai_agent. In Home Assistant, open Settings → Apps → Install app, choose ⋮ → Check for updates, then install Home Assistant AI Agent from Local apps.
+On Home Assistant OS, access the local apps folder through Samba share or Terminal & SSH. Copy this app folder to /local_apps/ha_ai_agent. In Home Assistant, open Settings → Apps → Install app, choose ⋮ → Check for updates, then install Hestia from Local apps.
 
 ## Setup
 
 1. Open the app's Configuration tab.
 2. Set openrouter_api_key.
 3. Optionally set openrouter_model to your preferred starting model.
-4. Save, start the app, and open Home Assistant AI Agent from the sidebar.
+4. Save, start the app, and open Hestia from the sidebar.
 5. Choose any listed model that supports tool calls.
 
 Create or manage an OpenRouter key at [openrouter.ai/keys](https://openrouter.ai/keys).

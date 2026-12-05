@@ -80,5 +80,5 @@ if (!ALLOW_DIRECT_ACCESS) {
     });
 }
 server.listen(PORT, '0.0.0.0', () => {
-    console.log('Home Assistant AI Agent listening on port ' + PORT);
+    console.log('Hestia listening on port ' + PORT);
 });

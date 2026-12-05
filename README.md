@@ -1,4 +1,4 @@
-# Home Assistant AI Agent
+# Hestia
 
 A standalone Home Assistant app with a custom OpenRouter agent and selectable models.
 
@@ -9,7 +9,7 @@ The agent can inspect /config, read supported text uploads, run Home Assistant's
 1. On Home Assistant OS, install Samba share or Terminal & SSH to access the local apps folder.
 2. Copy this repository's ha_ai_agent folder to /local_apps/ha_ai_agent on Home Assistant.
 3. In Home Assistant, open Settings → Apps → Install app, then choose ⋮ → Check for updates.
-4. Find Home Assistant AI Agent under Local apps, install it, set openrouter_api_key in Configuration, then start it.
+4. Find Hestia under Local apps, install it, set openrouter_api_key in Configuration, then start it.
 
 Home Assistant's app guide describes access to /local_apps and the Local apps install flow: [Your first app](https://contributors.home-assistant.io/apps/first-app/).
 

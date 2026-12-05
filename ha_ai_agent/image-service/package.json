@@ -1,7 +1,7 @@
 {
   "name": "ha-ai-agent-service",
   "version": "1.0.0",
-  "description": "Home Assistant AI Agent web service",
+  "description": "Hestia web service",
   "type": "module",
   "main": "server.mjs",
   "scripts": {

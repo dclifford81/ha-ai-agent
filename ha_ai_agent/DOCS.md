@@ -2,7 +2,7 @@
 
 ## Install and set up
 
-On Home Assistant OS, access the local apps folder through Samba share or Terminal & SSH. Copy this app folder into /local_apps/ha_ai_agent. In Home Assistant, open Settings → Apps → Install app, select ⋮ → Check for updates, and install Home Assistant AI Agent from Local apps.
+On Home Assistant OS, access the local apps folder through Samba share or Terminal & SSH. Copy this app folder into /local_apps/ha_ai_agent. In Home Assistant, open Settings → Apps → Install app, select ⋮ → Check for updates, and install Hestia from Local apps.
 
 Set openrouter_api_key in the Configuration tab, then start the app. The optional openrouter_model value sets the starting model. The picker remembers its previous selection in the browser.
 

@@ -1,10 +1,10 @@
-# Handoff: Home Assistant AI Agent add-on
+# Handoff: Hestia add-on
 
 This document lets a new AI assistant pick up exactly where we left off.
 
 ## What this project is
 
-A custom Home Assistant add-on ("app") called **Home Assistant AI Agent**. It is a
+A custom Home Assistant add-on ("app") called **Hestia**. It is a
 standalone OpenRouter-powered chat agent with a custom web UI, served through Home
 Assistant ingress. It can inspect `/config`, validate HA config, and write files /
 run shell commands after user approval. It also supports plugging in MCP servers.
@@ -64,7 +64,7 @@ Use the `homeassistant-webhook_*` tools (e.g. `ha_search_tools`, `ha_manage_app`
 
 - **Installed app slug:** `1fee5f71_ha_ai_agent` (repository slug `1fee5f71`)
 - **Repository URL registered in HA:** `https://github.com/dclifford81/ha-ai-agent`
-- **Ingress panel:** enabled (`ingress_panel: true`), shows as "Home Assistant AI Agent"
+- **Ingress panel:** enabled (`ingress_panel: true`), shows as "Hestia"
 - The OpenRouter API key is already set in the app options (do not print it).
 
 ## Deploy loop (how every change is shipped)
@@ -192,7 +192,7 @@ e42bbe9 Add vision model detection and image compatibility checks
 6021726 Declare newSessionButton/deleteSessionButton consts
 8707411 Fix postJson async, restore select dropdown with filter input
 ...
-0a7192a Initial commit: Home Assistant AI Agent
+0a7192a Initial commit: Hestia
 ```
 
 ## Environment notes

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <meta name="color-scheme" content="dark light">
-<title>Home Assistant AI Agent</title>
+<title>Hestia</title>
 <style>
 :root{
   color-scheme:dark;
@@ -33,12 +33,57 @@
   --danger-bg:#3a2023;
   --danger-bd:#78434a;
   --danger-fg:#ff949a;
+  --danger-hover:#4a292d;
+  --hover-bd:#4a525f;
+  --ok-fg:#8fe0b8;
+  --ok-hover:#1d4634;
+  --primary-soft-fg:#a8d5ff;
+  --warn-strong:#ffd79a;
+  --warn-body:#d8c9a8;
   --r-xl:18px;
   --r-lg:14px;
   --r:10px;
   --r-sm:8px;
   --font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
   --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+}
+/* Home Assistant follows the system theme, so match it rather than forcing dark. */
+@media (prefers-color-scheme:light){
+  :root{
+    color-scheme:light;
+    --bg:#f2f4f9;
+    --surface:#ffffff;
+    --surface-2:#f4f6fb;
+    --surface-3:#e9ecf4;
+    --surface-4:#dde2ec;
+    --border:#e2e6ef;
+    --border-2:#c9cfdd;
+    --text:#181c24;
+    --text-2:#59616f;
+    --text-3:#868e9d;
+    --primary:#0b6bcb;
+    --primary-2:#0a5bab;
+    --primary-dim:rgba(11,107,203,.10);
+    --primary-line:rgba(11,107,203,.42);
+    --primary-soft-fg:#0a5bab;
+    --on-primary:#ffffff;
+    --user-bg:#0b6bcb;
+    --user-bd:#0a5bab;
+    --ok-bg:#e7f5ee;
+    --ok-bd:#a8d7be;
+    --ok-fg:#1d6b46;
+    --ok-hover:#d3ecdf;
+    --warn-bg:#fdf4e3;
+    --warn-bd:#e8d2a3;
+    --warn-fg:#7c5b12;
+    --warn-strong:#8a6410;
+    --warn-body:#6b5a35;
+    --danger-bg:#fdedee;
+    --danger-bd:#f1c0c4;
+    --danger-fg:#a3242e;
+    --danger-hover:#f8dade;
+    --hover-bd:#b6bdcc;
+  }
 }
 *,*::before,*::after{box-sizing:border-box}
 html,body{height:100%}
@@ -99,10 +144,10 @@ h1{
   border:1px solid var(--border-2);
   color:var(--text-2);
 }
-.session-bar .icon-btn:hover{background:var(--surface-3);color:var(--text);border-color:#4a525f}
+.session-bar .icon-btn:hover{background:var(--surface-3);color:var(--text);border-color:var(--hover-bd)}
 .session-bar .icon-btn svg{width:17px;height:17px}
 .session-bar .icon-btn.danger{background:var(--danger-bg);border-color:var(--danger-bd);color:var(--danger-fg)}
-.session-bar .icon-btn.danger:hover{background:#4a292d}
+.session-bar .icon-btn.danger:hover{background:var(--danger-hover)}
 .session-bar select{
   min-width:170px;height:38px;
   padding:0 34px 0 12px;
@@ -131,10 +176,10 @@ button{
   white-space:nowrap;
   transition:background .15s,border-color .15s,color .15s,opacity .15s;
 }
-button:hover{background:var(--surface-3);border-color:#4a525f}
+button:hover{background:var(--surface-3);border-color:var(--hover-bd)}
 button:disabled{opacity:.45;cursor:default}
 button.delete{background:var(--danger-bg);border-color:var(--danger-bd);color:var(--danger-fg)}
-button.delete:hover{background:#4a292d}
+button.delete:hover{background:var(--danger-hover)}
 
 /* ---------- model toolbar ---------- */
 .toolbar{
@@ -156,7 +201,7 @@ button.delete:hover{background:#4a292d}
   cursor:pointer;user-select:none;
   transition:background .15s,border-color .15s,color .15s;
 }
-.chip:hover{border-color:#4a525f;color:var(--text)}
+.chip:hover{border-color:var(--hover-bd);color:var(--text)}
 .chip input{
   appearance:none;-webkit-appearance:none;
   width:16px;height:16px;margin:0;flex-shrink:0;
@@ -174,7 +219,7 @@ button.delete:hover{background:#4a292d}
   border-width:0 2px 2px 0;
   transform:rotate(45deg);
 }
-.chip:has(input:checked){background:var(--primary-dim);border-color:var(--primary-line);color:#a8d5ff}
+.chip:has(input:checked){background:var(--primary-dim);border-color:var(--primary-line);color:var(--primary-soft-fg)}
 .model-field{display:flex;align-items:center;gap:10px;flex:1 1 320px;min-width:0}
 .model-field > label{
   font-size:11px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;
@@ -196,7 +241,7 @@ button.delete:hover{background:#4a292d}
   background-size:15px;
   transition:border-color .15s;
 }
-#model:hover:not(:disabled){border-color:#4a525f}
+#model:hover:not(:disabled){border-color:var(--hover-bd)}
 #model:disabled{opacity:.5;cursor:default}
 #model-hint{
   font-size:11px;color:var(--text-3);
@@ -228,7 +273,7 @@ button.delete:hover{background:#4a292d}
   font-size:13px;
   line-height:1.45;
 }
-.auto-bar strong{color:#ffd79a;font-weight:650}
+.auto-bar strong{color:var(--warn-strong);font-weight:650}
 .queue{display:flex;flex-direction:column;gap:5px;margin-bottom:9px}
 .queue[hidden]{display:none}
 .queue-head{font-size:11px;color:var(--text-3);letter-spacing:.02em;padding:0 2px}
@@ -292,7 +337,7 @@ button.delete:hover{background:#4a292d}
   padding:15px;
 }
 .tool-card h3{font-size:13.5px;margin:0 0 7px;color:var(--warn-fg);font-weight:650}
-.tool-card p{margin:0 0 10px;font-size:13px;color:#d8c9a8;line-height:1.5}
+.tool-card p{margin:0 0 10px;font-size:13px;color:var(--warn-body);line-height:1.5}
 .tool-card pre{
   max-height:240px;overflow:auto;
   background:#141210;padding:11px;border-radius:var(--r-sm);
@@ -300,17 +345,44 @@ button.delete:hover{background:#4a292d}
   border:1px solid rgba(0,0,0,.35);
 }
 .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
-.approve{background:var(--ok-bg);border-color:var(--ok-bd);color:#8fe0b8}
-.approve:hover{background:#1d4634}
+.approve{background:var(--ok-bg);border-color:var(--ok-bd);color:var(--ok-fg)}
+.approve:hover{background:var(--ok-hover)}
 .reject{background:var(--danger-bg);border-color:var(--danger-bd);color:var(--danger-fg)}
-.reject:hover{background:#4a292d}
+.reject:hover{background:var(--danger-hover)}
 
 /* ---------- tool result ---------- */
-.tool-result{align-self:flex-start;max-width:min(680px,90%);color:var(--text-3);font-size:12px}
-.tool-result details{border-left:2px solid var(--border-2);padding-left:11px}
-.tool-result summary{cursor:pointer;color:var(--text-3);padding:2px 0}
-.tool-result summary:hover{color:var(--text-2)}
-.tool-result pre{margin-top:8px;color:var(--text-2);max-height:220px;overflow:auto}
+.tool-result{align-self:flex-start;width:100%;max-width:min(680px,92%);font-size:12px}
+.tool-result details{
+  border:1px solid var(--border);
+  border-radius:var(--r-sm);
+  background:var(--surface);
+  overflow:hidden;
+  transition:border-color .15s ease;
+}
+.tool-result details:hover{border-color:var(--border-2)}
+.tool-result summary{
+  cursor:pointer;color:var(--text-2);
+  padding:9px 12px;
+  display:flex;align-items:center;gap:9px;
+  list-style:none;font-weight:600;letter-spacing:.01em;
+}
+.tool-result summary::-webkit-details-marker{display:none}
+.tool-result summary::before{
+  content:"";flex:0 0 auto;
+  width:7px;height:7px;border-radius:50%;
+  background:var(--ok-fg);
+  box-shadow:0 0 0 3px var(--ok-bg);
+}
+.tool-result.failed summary{color:var(--danger-fg)}
+.tool-result.failed summary::before{background:var(--danger-fg);box-shadow:0 0 0 3px var(--danger-bg)}
+.tool-result details[open] summary{border-bottom:1px solid var(--border)}
+.tool-result pre{
+  margin:0;padding:11px 12px;
+  color:var(--text-2);
+  background:var(--surface-2);
+  max-height:260px;overflow:auto;
+  font-size:11.5px;line-height:1.55;
+}
 
 /* ---------- composer ---------- */
 .composer{
@@ -328,7 +400,7 @@ button.delete:hover{background:#4a292d}
   border:1px solid var(--border-2);
   border-radius:999px;padding:5px 11px;
 }
-.attachment.image{color:#a8d5ff;border-color:var(--primary-line);background:var(--primary-dim)}
+.attachment.image{color:var(--primary-soft-fg);border-color:var(--primary-line);background:var(--primary-dim)}
 .composer-box{
   display:flex;align-items:flex-end;gap:8px;
   background:var(--surface-2);
@@ -373,6 +445,27 @@ button.delete:hover{background:#4a292d}
 #send:hover:not(:disabled){background:var(--primary-2)}
 #send:disabled{opacity:.4}
 
+/* ---------- polish ---------- */
+*{scrollbar-width:thin;scrollbar-color:var(--border-2) transparent}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{
+  background:var(--border-2);border-radius:99px;
+  border:3px solid transparent;background-clip:content-box;
+}
+::-webkit-scrollbar-thumb:hover{background:var(--text-3);background-clip:content-box}
+/* The opening message is a card rather than a stray line of centred grey text. */
+#intro{
+  align-self:stretch;max-width:100%;
+  background:var(--surface);
+  border:1px solid var(--border);
+  border-radius:var(--r-lg);
+  padding:18px 20px;
+  color:var(--text-2);
+  font-size:13.5px;line-height:1.65;text-align:left;
+}
+.bubble,.tool-result details,.chip,button,.icon-btn{transition:background-color .15s ease,border-color .15s ease,color .15s ease}
+
 /* ---------- responsive ---------- */
 @media(max-width:760px){
   .top{padding:10px 14px;gap:10px}
@@ -403,8 +496,8 @@ button.delete:hover{background:#4a292d}
       </svg>
     </span>
     <span class="brand-text">
-      <h1>Home Assistant AI Agent</h1>
-      <span class="version-badge">v1.1.17</span>
+      <h1>Hestia</h1>
+      <span class="version-badge">v1.1.18</span>
     </span>
   </div>
   <div class="session-bar">
@@ -515,11 +608,12 @@ function showMessage(role, text) {
     messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 function showToolResult(name, result) {
+    const failed = callFailed(result);
     const wrap = document.createElement('div');
-    wrap.className = 'tool-result';
+    wrap.className = 'tool-result' + (failed ? ' failed' : '');
     const details = document.createElement('details');
     const summary = document.createElement('summary');
-    summary.textContent = name + (result && result.ok === false ? ' — error' : ' — complete');
+    summary.textContent = name + (failed ? ' — failed' : ' — complete');
     const pre = document.createElement('pre');
     pre.textContent = JSON.stringify(result, null, 2);
     details.append(summary, pre);
