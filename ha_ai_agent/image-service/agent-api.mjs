@@ -19,7 +19,16 @@ const MAX_TOOL_CALLS_PER_TURN = 8;
 const pendingApprovals = new Map();
 let modelCache = { expires: 0, data: [] };
 
-const TOOL_DEFINITIONS = [
+const MCP_SERVERS = (() => {
+    try {
+        const parsed = JSON.parse(process.env.MCP_SERVERS || '[]');
+        return Array.isArray(parsed) ? parsed.filter((u) => typeof u === 'string' && u.trim()) : [];
+    } catch { return []; }
+})();
+const mcpSessions = new Map();
+const mcpToolRegistry = new Map();
+
+const BASE_TOOL_DEFINITIONS = [
     {
         type: 'function',
         function: {
@@ -80,6 +89,31 @@ const TOOL_DEFINITIONS = [
     }
 ];
 
+async function buildToolDefinitions() {
+    const tools = [...BASE_TOOL_DEFINITIONS];
+    for (let i = 0; i < MCP_SERVERS.length; i++) {
+        const url = MCP_SERVERS[i];
+        try {
+            const serverTools = await mcpGetTools(url);
+            for (const tool of serverTools) {
+                const name = mcpServerName(i, tool.name);
+                mcpToolRegistry.set(name, { url, toolName: tool.name });
+                tools.push({
+                    type: 'function',
+                    function: {
+                        name,
+                        description: (tool.description || 'MCP tool ' + tool.name) + ' (server ' + (i + 1) + ')',
+                        parameters: tool.inputSchema || { type: 'object', properties: {} }
+                    }
+                });
+            }
+        } catch (error) {
+            console.warn('MCP server ' + url + ' unavailable: ' + error.message);
+        }
+    }
+    return tools;
+}
+
 const SYSTEM_PROMPT = [
     'You are the Home Assistant configuration assistant in a custom Home Assistant add-on.',
     'Help the user understand, inspect, and improve files in /config.',
@@ -89,6 +123,58 @@ const SYSTEM_PROMPT = [
     'Uploaded files are available under /data/uploads. read_file can inspect supported text files there.',
     'Explain important changes and validation results briefly.'
 ].join(' ');
+
+function mcpServerName(index, toolName) {
+    return `mcp_${index}_${String(toolName).replace(/[^A-Za-z0-9_-]/g, '_')}`;
+}
+
+function mcpParseName(name) {
+    const match = String(name).match(/^mcp_(\d+)_(.*)$/);
+    if (!match) return null;
+    return { index: Number(match[1]), toolName: match[2] };
+}
+
+async function mcpFetch(url, sessionId, payload) {
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+    if (sessionId) headers['Mcp-Session-Id'] = sessionId;
+    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(30000) });
+    const newSessionId = res.headers.get('mcp-session-id') || res.headers.get('Mcp-Session-Id');
+    const text = await res.text();
+    let data = text;
+    const m = text.match(/\n?data:\s*(.*)/);
+    if (m) data = m[1].trim();
+    let json;
+    try { json = JSON.parse(data); } catch { json = null; }
+    return { ok: res.ok, status: res.status, sessionId: newSessionId || sessionId, json, text };
+}
+
+async function mcpInitialize(url) {
+    const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'ha-ai-agent', version: '1.0.0' } } };
+    const r = await mcpFetch(url, null, init);
+    if (!r.ok || !r.json || r.json.error) throw new Error('MCP initialize failed for ' + url + ': ' + (r.text || r.status || (r.json && r.json.error.message)));
+    const sessionId = r.sessionId;
+    if (!sessionId) throw new Error('MCP server did not return a session id: ' + url);
+    await mcpFetch(url, sessionId, { jsonrpc: '2.0', method: 'initialized', params: {} }).catch(() => {});
+    const list = await mcpFetch(url, sessionId, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    const tools = list.json && list.json.result && Array.isArray(list.json.result.tools) ? list.json.result.tools : [];
+    mcpSessions.set(url, { sessionId, tools, loaded: true });
+    return tools;
+}
+
+async function mcpGetTools(url) {
+    const sess = mcpSessions.get(url);
+    if (sess && sess.loaded) return sess.tools;
+    return mcpInitialize(url);
+}
+
+async function mcpCall(url, name, args) {
+    const sess = mcpSessions.get(url);
+    if (!sess || !sess.sessionId) throw new Error('MCP session not ready for ' + url);
+    const r = await mcpFetch(url, sess.sessionId, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args || {} } });
+    if (!r.ok || !r.json) throw new Error('MCP tool call failed: ' + (r.text || r.status));
+    if (r.json.error) throw new Error('MCP error: ' + (r.json.error.message || JSON.stringify(r.json.error)));
+    return r.json.result;
+}
 
 function trimOutput(value) {
     const text = String(value ?? '');
@@ -297,6 +383,14 @@ async function runTool(name, args) {
         return { ok, output: trimOutput(parsed?.message || [result.stdout, result.stderr].filter(Boolean).join('\n')) };
     }
 
+    const mcp = mcpParseName(name);
+    if (mcp) {
+        const server = mcpSessions.get(MCP_SERVERS[mcp.index]);
+        if (!server || !server.loaded) throw new Error('MCP server not loaded: ' + MCP_SERVERS[mcp.index]);
+        const result = await mcpCall(MCP_SERVERS[mcp.index], mcp.toolName, args);
+        return { ok: true, mcp: true, server: mcp.index, tool: mcp.toolName, result };
+    }
+
     throw new Error('Unknown tool: ' + name);
 }
 
@@ -331,7 +425,7 @@ function register(app) {
                 body: JSON.stringify({
                     model,
                     messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...messages],
-                    tools: TOOL_DEFINITIONS,
+                    tools: await buildToolDefinitions(),
                     tool_choice: 'auto'
                 }),
                 signal: AbortSignal.timeout(120000)
@@ -353,7 +447,7 @@ function register(app) {
             cleanExpiredApprovals();
             for (const call of assistant.tool_calls) {
                 const name = call.function?.name;
-                if (!['write_file', 'run_command'].includes(name)) continue;
+                if (!['write_file', 'run_command'].includes(name) && !mcpParseName(name)) continue;
                 let args = {};
                 try { args = JSON.parse(call.function.arguments || '{}'); } catch { /* UI reports malformed arguments */ }
                 const approvalToken = randomUUID();
@@ -368,7 +462,7 @@ function register(app) {
 
     app.post('/api/agent/tool', async (req, res) => {
         const { name, args, approval_token: token, approved } = req.body || {};
-        if (['write_file', 'run_command'].includes(name)) {
+        if (['write_file', 'run_command'].includes(name) || mcpParseName(name)) {
             const pending = pendingApprovals.get(token);
             if (!pending || pending.expires < Date.now() || pending.name !== name || approved !== true) {
                 pendingApprovals.delete(token);
