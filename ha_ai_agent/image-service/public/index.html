@@ -497,7 +497,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.18</span>
+      <span class="version-badge">v1.1.19</span>
     </span>
   </div>
   <div class="session-bar">
@@ -907,6 +907,9 @@ const READ_ONLY_TOOLS = ['list_files', 'read_file', 'check_ha_config'];
 // again. Replaying it wastes a round and hides the failure from the model, which is
 // how a whole turn used to get burned on one rejected payload.
 const FAILED_CALL_LIMIT = 2;
+// Every call in a round failing is a model that is stuck rather than working, so stop
+// rather than let it spend the rest of the budget finding new ways to fail.
+const ERROR_STREAK_LIMIT = 5;
 
 function callKey(call) {
     return (call.function?.name || '') + '|' + (call.function?.arguments || '');
@@ -928,6 +931,7 @@ function failureSummary(result) {
 async function runAgent() {
     const seen = new Set();
     const failures = new Map();
+    let errorStreak = 0;
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         const data = await postJson(endpoint('chat'), {
             model: selectedModelId,
@@ -953,10 +957,12 @@ async function runAgent() {
             return;
         }
 
+        let roundFailures = 0;
         for (const call of calls) {
             const key = callKey(call);
             const prior = failures.get(key);
             if (prior && prior.count >= FAILED_CALL_LIMIT) {
+                roundFailures += 1;
                 const notice = 'Identical call already failed ' + prior.count + ' times in this turn with: ' +
                     prior.summary + ' Repeating it cannot succeed. Change the arguments, or stop and report what you have.';
                 conversation.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ ok: false, error: notice }) });
@@ -965,6 +971,7 @@ async function runAgent() {
             }
             const result = await executeTool(call);
             if (callFailed(result)) {
+                roundFailures += 1;
                 failures.set(key, { count: (prior?.count || 0) + 1, summary: failureSummary(result) });
             } else {
                 failures.delete(key);
@@ -975,6 +982,12 @@ async function runAgent() {
                 content: JSON.stringify(result)
             });
             showToolResult(call.function?.name || 'tool', result);
+        }
+        errorStreak = roundFailures === calls.length ? errorStreak + 1 : 0;
+        if (errorStreak >= ERROR_STREAK_LIMIT) {
+            showMessage('system', 'Stopped: ' + ERROR_STREAK_LIMIT +
+                ' rounds in a row where every tool call failed, so it is stuck rather than working. The errors above say why - tell it what to do differently, or fix the cause and resend.');
+            return;
         }
         // Anything that is not a plain file read may have changed state, so the same
         // read is worth allowing again after it.

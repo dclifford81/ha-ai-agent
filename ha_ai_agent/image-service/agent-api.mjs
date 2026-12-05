@@ -147,6 +147,43 @@ const SYSTEM_PROMPT = [
     'Explain important changes and validation results briefly.'
 ].join(' ');
 
+// Built-in house rules, shipped with the add-on so a fresh install already behaves. Each
+// one exists because the agent got it wrong without it - usually after an automation was
+// created but never reported, or a guessed trigger name was rejected again and again.
+const DEFAULT_RULES = [
+    'House rules. Follow these exactly:',
+    'Never guess a name. Tool parameters, Home Assistant trigger, condition and action names, entity IDs, service names and area names must be looked up first - with ha_search_tools, ha_get_skill_guide or a state read - then copied from what you found. A guessed trigger name is the most common reason an automation is rejected.',
+    'Read the error you get back. A rejection names the exact path that failed; correct that path rather than re-sending the same payload.',
+    'One change at a time. Create it, confirm the tool result says it was created or updated, then stop and report. Do not rewrite something that already succeeded.',
+    'Prefer the Home Assistant API over hand-edited YAML for entities, automations, scripts, scenes, helpers and dashboards.',
+    'Never modify .storage, secrets or credentials, and never send them anywhere.',
+    'Only claim what a tool result confirms, and quote the real result when you verify something.',
+    'If you cannot finish, say what you completed, what is still outstanding and what blocked you. Never stop mid-task without telling the user.'
+].join(' ');
+
+// /config/hestia_rules.md lets the user add or override rules without rebuilding the image.
+// Read on every request, so an edit takes effect immediately with no restart.
+const RULES_FILE = path.join(CONFIG_ROOT, 'hestia_rules.md');
+const MAX_RULES_BYTES = 16 * 1024;
+
+function loadUserRules() {
+    try {
+        const text = fs.readFileSync(RULES_FILE, 'utf8').trim();
+        if (!text) return '';
+        return Buffer.byteLength(text, 'utf8') > MAX_RULES_BYTES ? truncateBytes(text, MAX_RULES_BYTES) : text;
+    } catch {
+        return '';
+    }
+}
+
+function systemPrompt() {
+    const custom = loadUserRules();
+    const base = SYSTEM_PROMPT + ' ' + DEFAULT_RULES;
+    return custom
+        ? base + ' Additional rules set by the user, which take priority over anything above: ' + custom
+        : base;
+}
+
 function mcpServerName(index, toolName) {
     return `mcp_${index}_${String(toolName).replace(/[^A-Za-z0-9_-]/g, '_')}`;
 }
@@ -520,6 +557,11 @@ function register(app) {
                 tools: mcpToolRegistry.size,
                 raw: String(process.env.MCP_SERVERS ?? '').slice(0, 300),
                 error: mcpLastError.slice(0, 300)
+            },
+            rules: {
+                file: RULES_FILE,
+                custom: loadUserRules().length > 0,
+                builtin: DEFAULT_RULES.length > 0
             }
         });
     });
@@ -549,7 +591,7 @@ function register(app) {
                 headers: { Authorization: 'Bearer ' + API_KEY, 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     model,
-                    messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...messages],
+                    messages: [{ role: 'system', content: systemPrompt() }, ...messages],
                     tools: await buildToolDefinitions(),
                     tool_choice: 'auto'
                 }),

@@ -26,6 +26,33 @@ The `auto_approve` option turns those prompts off. While it is on, write_file, r
 
 Shell commands run from /config in the app container. The app key is removed from their environment. The Supervisor token is also removed except while running the built-in Home Assistant configuration check.
 
+## House rules
+
+The app ships with built-in house rules in its system prompt, so a fresh install already behaves without any setup. They cover the failures that actually happened in practice: never guessing a trigger, condition or action name (look it up first); reading an error and correcting the named path instead of resending the same payload; stopping once a write reports success; preferring the Home Assistant API over hand-edited YAML; never touching `.storage`, secrets or credentials; only claiming what a tool result confirms; and never going quiet mid-task.
+
+To add your own, create `/config/hestia_rules.md` with plain Markdown:
+
+```markdown
+- Never change anything in the kitchen without asking first.
+- Automations must be created disabled, so I can review them before they run.
+- Always give lights a 2-second transition unless I say otherwise.
+- Call me Dave.
+```
+
+Your rules are appended to the system prompt and explicitly marked as taking priority over the built-in ones. The file is read on every request, so edits take effect immediately - no restart and no rebuild. It is capped at 16 KB, and a missing or unreadable file is simply ignored.
+
+Check `Settings → Apps → Hestia → Open Web UI`, then `/api/agent/status`, to confirm your rules are being picked up:
+
+```json
+"rules": { "file": "/config/hestia_rules.md", "custom": true, "builtin": true }
+```
+
+`custom` turns true once the file is found and non-empty.
+
+### Limits of instructions
+
+Rules in a prompt are advice, not a guarantee - a weaker model may still ignore them. The app also enforces a few things in code, where no model behaviour can bypass them: an identical tool call that has already failed twice is not run again, and a turn stops early after five rounds in a row where every tool call failed. Approval gating, the `/config` path restriction and the sensitive-file blocklist are enforced the same way.
+
 ## Prompt queueing
 
 While the agent is replying, the message box stays open. Anything you send then is queued instead of being dropped, listed above the composer, and sent automatically one at a time in order once the current reply finishes. Each queued prompt has an x to remove it before it runs. The queue lives in the page, so a reload clears it, and the agent stops draining it if a request fails so the rest are not lost to a broken model.
