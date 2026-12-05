@@ -42,6 +42,7 @@ function parseMcpServers(raw) {
 const MCP_SERVERS = parseMcpServers(process.env.MCP_SERVERS);
 const mcpSessions = new Map();
 const mcpToolRegistry = new Map();
+let mcpLastError = '';
 
 const BASE_TOOL_DEFINITIONS = [
     {
@@ -123,6 +124,7 @@ async function buildToolDefinitions() {
                 });
             }
         } catch (error) {
+            mcpLastError = url + ' — ' + error.message;
             console.warn('MCP server ' + url + ' unavailable: ' + error.message);
         }
     }
@@ -458,6 +460,9 @@ async function runTool(name, args) {
 }
 
 function register(app) {
+    // Warm the MCP connections at startup: the first chat then already has the tools,
+    // and /api/agent/status can report whether they actually loaded.
+    buildToolDefinitions().catch((error) => { mcpLastError = error.message; });
     app.get('/api/agent/status', (req, res) => {
         res.json({
             configured: Boolean(API_KEY),
@@ -467,7 +472,8 @@ function register(app) {
                 configured: MCP_SERVERS.length,
                 loaded: Array.from(mcpSessions.values()).filter((s) => s.loaded).length,
                 tools: mcpToolRegistry.size,
-                raw: String(process.env.MCP_SERVERS ?? '').slice(0, 300)
+                raw: String(process.env.MCP_SERVERS ?? '').slice(0, 300),
+                error: mcpLastError.slice(0, 300)
             }
         });
     });
