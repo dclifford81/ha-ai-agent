@@ -192,10 +192,14 @@ async function loadModels() {
         if (!models.length) throw new Error('OpenRouter returned no models with tool support');
         modelEl.replaceChildren();
         for (const model of models) {
+            const totalPrice = (Number(model.promptPrice) || 0) + (Number(model.completionPrice) || 0);
+            const isFree = totalPrice === 0;
+            const typeTag = isFree ? 'free' : 'paid';
+            const priceLabel = isFree ? 'free' : '$' + (Number(model.promptPrice) || 0).toFixed(4) + ' prompt / $' + (Number(model.completionPrice) || 0).toFixed(4) + ' completion';
             const option = document.createElement('option');
             option.value = model.id;
-            option.textContent = model.name + ' — ' + model.id;
-            option.dataset.search = (model.name + ' ' + model.id).toLowerCase();
+            option.textContent = model.name + ' — ' + model.id + ' (' + typeTag + ')';
+            option.dataset.search = (model.name + ' ' + model.id + ' ' + typeTag + ' ' + priceLabel).toLowerCase();
             modelEl.append(option);
         }
         const preferred = localStorage.getItem('ha-agent-model') || status.defaultModel;
