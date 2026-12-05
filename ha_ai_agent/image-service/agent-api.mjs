@@ -22,12 +22,24 @@ const MAX_TOOL_CALLS_PER_TURN = 8;
 const pendingApprovals = new Map();
 let modelCache = { expires: 0, data: [] };
 
-const MCP_SERVERS = (() => {
+// bashio can hand back a list option as JSON, as a bare string, or separator-joined
+// depending on version, so accept all of those rather than silently ending up with none.
+function parseMcpServers(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return [];
+    let values = null;
     try {
-        const parsed = JSON.parse(process.env.MCP_SERVERS || '[]');
-        return Array.isArray(parsed) ? parsed.filter((u) => typeof u === 'string' && u.trim()) : [];
-    } catch { return []; }
-})();
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) values = parsed;
+        else if (typeof parsed === 'string') values = [parsed];
+    } catch { /* not JSON - fall through to splitting */ }
+    if (!values) values = text.split(/[\s,]+/);
+    return values
+        .map((value) => String(value).trim().replace(/^[["']+/, '').replace(/[\]"']+$/, '').trim())
+        .filter((value) => /^https?:\/\//i.test(value));
+}
+
+const MCP_SERVERS = parseMcpServers(process.env.MCP_SERVERS);
 const mcpSessions = new Map();
 const mcpToolRegistry = new Map();
 
@@ -451,7 +463,8 @@ function register(app) {
             mcp: {
                 configured: MCP_SERVERS.length,
                 loaded: Array.from(mcpSessions.values()).filter((s) => s.loaded).length,
-                tools: mcpToolRegistry.size
+                tools: mcpToolRegistry.size,
+                raw: String(process.env.MCP_SERVERS ?? '').slice(0, 300)
             }
         });
     });
