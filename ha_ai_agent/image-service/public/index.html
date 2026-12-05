@@ -26,6 +26,12 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
 .model-row input,.model-row select{min-width:0;background:#20242a;color:#eef0f3;border:1px solid #414853;padding:8px 10px}
 .model-row input{width:210px}
 .model-row select{flex:1}
+.combobox{position:relative;flex:1}
+#model-list{position:absolute;top:100%;left:0;right:0;max-height:260px;overflow-y:auto;border:1px solid #414853;border-top:none;border-radius:0 0 8px 8px;background:#20242a;z-index:10;display:none;box-shadow:0 4px 12px rgba(0,0,0,0.3)}
+.model-option{padding:8px 10px;cursor:pointer;border-bottom:1px solid #353b45;font-size:13px}
+.model-option:last-child{border-bottom:none}
+.model-option:hover,.model-option.focused{background:#303743;color:#fff}
+.model-option.selected{background:#1769aa;color:#fff}
 .model-row button{white-space:nowrap}
 .notice{display:none;margin:12px auto;padding:10px 14px;max-width:900px;width:calc(100% - 24px);border:1px solid #8a6432;background:#362b1c;color:#f2d3a4;border-radius:8px;font-size:13px}
 #messages{flex:1;overflow:auto;padding:22px max(18px,calc((100% - 980px)/2));display:flex;flex-direction:column;gap:14px}
@@ -66,10 +72,11 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
   </div>
 </header>
 <div class="model-row">
-  <label for="model-filter">Find</label>
-  <input id="model-filter" type="search" placeholder="Type to filter (name or free)" autocomplete="off">
-  <label for="model">Model</label>
-  <select id="model" aria-label="OpenRouter model"><option>Loading models…</option></select>
+  <label for="model-input">Model</label>
+  <div class="combobox">
+    <input id="model-input" type="text" placeholder="Type to filter models (name or free)" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <div id="model-list" class="model-list"></div>
+  </div>
   <span id="model-hint" style="font-size:11px;color:#9099a6"></span>
 </div>
 <div id="notice" class="notice" role="status"></div>
@@ -92,8 +99,8 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
 const baseUrl = new URL('./', location.href);
 const endpoint = (path) => new URL('api/agent/' + path, baseUrl).toString();
 const messagesEl = document.getElementById('messages');
-const modelEl = document.getElementById('model');
-const filterInputEl = document.getElementById('model-filter');
+const modelInput = document.getElementById('model-input');
+const modelListEl = document.getElementById('model-list');
 const modelHintEl = document.getElementById('model-hint');
 const sessionEl = document.getElementById('session');
 const newSessionButton = document.getElementById('new-session');
@@ -152,7 +159,7 @@ function setBusy(value) {
     deleteSessionButton.disabled = value;
     sendButton.disabled = value;
     promptEl.disabled = value;
-    modelEl.disabled = value;
+    modelInput.disabled = value;
     sessionEl.disabled = value;
     document.getElementById('upload').disabled = value;
     sendButton.textContent = value ? 'Working…' : 'Send';
@@ -241,7 +248,8 @@ function switchSession(id) {
     renderSessionSelect();
     const sess = sessions[id];
     conversation = sess.messages.slice();
-    modelEl.value = sess.model || '';
+    modelInput.value = sess.model || '';
+    selectedModelId = sess.model || null;
     localStorage.setItem('ha-agent-model', sess.model || '');
     messagesEl.replaceChildren();
     if (conversation.length === 0) {
@@ -261,7 +269,8 @@ function newSession() {
     saveSessions();
     renderSessionSelect();
     conversation = [];
-    modelEl.value = '';
+    modelInput.value = '';
+    selectedModelId = null;
     messagesEl.replaceChildren();
     showMessage('system', 'New conversation. Choose a model and ask about your Home Assistant setup.');
     promptEl.focus();
@@ -282,7 +291,7 @@ function updateSession() {
     const sess = sessions[currentSessionId];
     if (!sess) return;
     sess.messages = conversation.slice();
-    sess.model = modelEl.value;
+    sess.model = selectedModelId;
     sess.updatedAt = Date.now();
     if (sess.title === 'New chat') {
         const first = conversation.find((m) => m.role === 'user');
@@ -299,7 +308,7 @@ async function loadModels() {
             setNotice('OpenRouter is not configured yet. Add openrouter_api_key in the Home Assistant add-on Configuration tab, then restart the add-on.');
             sendButton.disabled = true;
             promptEl.disabled = true;
-            modelEl.disabled = true;
+            modelInput.disabled = true;
             sessionEl.disabled = true;
             newSessionButton.disabled = true;
             deleteSessionButton.disabled = true;
@@ -310,49 +319,61 @@ async function loadModels() {
         if (!response.ok) throw new Error(data.error || 'Could not load OpenRouter models');
         const models = Array.isArray(data.models) ? data.models : [];
         if (!models.length) throw new Error('OpenRouter returned no models with tool support');
-        modelEl.replaceChildren();
+        modelInput.disabled = false;
+        availableModels = models;
+        modelListEl.replaceChildren();
         for (const model of models) {
             const totalPrice = (Number(model.promptPrice) || 0) + (Number(model.completionPrice) || 0);
             const isFree = totalPrice === 0;
             const typeTag = isFree ? 'free' : 'paid';
             const priceLabel = isFree ? 'free' : '$' + (Number(model.promptPrice) || 0).toFixed(4) + ' prompt / $' + (Number(model.completionPrice) || 0).toFixed(4) + ' completion';
-            const option = document.createElement('option');
-            option.value = model.id;
-            const visionBadge = model.supportsImage ? ' 👁' : '';
-            option.textContent = model.name + ' — ' + model.id + ' (' + typeTag + ')' + visionBadge;
-            option.dataset.search = (model.name + ' ' + model.id + ' ' + typeTag + ' ' + priceLabel + (model.supportsImage ? ' vision' : '')).toLowerCase();
-            modelEl.append(option);
+            const label = model.name + ' — ' + model.id + ' (' + typeTag + ')' + (model.supportsImage ? ' 👁' : '');
+            const div = document.createElement('div');
+            div.className = 'model-option';
+            div.dataset.id = model.id;
+            div.dataset.search = (model.name + ' ' + model.id + ' ' + typeTag + ' ' + priceLabel + (model.supportsImage ? ' vision' : '')).toLowerCase();
+            div.textContent = label;
+            div.addEventListener('click', () => selectModel(model.id, label));
+            modelListEl.append(div);
         }
         const preferred = localStorage.getItem('ha-agent-model') || status.defaultModel;
         selectedModelId = null;
-        if (preferred && models.some((model) => model.id === preferred)) {
-            modelEl.value = preferred;
-            selectedModelId = preferred;
+        if (preferred && models.some((m) => m.id === preferred)) {
+            const pm = models.find((m) => m.id === preferred);
+            selectModel(preferred, pm.name + ' — ' + pm.id + ' (' + ((Number(pm.promptPrice)||0)+(Number(pm.completionPrice)||0)===0 ? 'free' : 'paid') + (pm.supportsImage ? ' 👁' : '') + ')');
+        } else {
+            const sess = sessions[currentSessionId];
+            if (sess && sess.model && models.some((m) => m.id === sess.model)) {
+                const sm = models.find((m) => m.id === sess.model);
+                selectModel(sess.model, sm.name + ' — ' + sm.id + ' (' + ((Number(sm.promptPrice)||0)+(Number(sm.completionPrice)||0)===0 ? 'free' : 'paid') + (sm.supportsImage ? ' 👁' : '') + ')');
+            }
         }
-        const sess = sessions[currentSessionId];
-        if (sess && sess.model && models.some((model) => model.id === sess.model)) {
-            modelEl.value = sess.model;
-            selectedModelId = sess.model;
-        }
-        modelEl.disabled = false;
-        availableModels = models;
         modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : 'Type above to filter';
-        filterInputEl.addEventListener('input', filterModels);
+        modelListEl.style.display = 'none';
     } catch (error) {
         setNotice(error.message);
         sendButton.disabled = true;
     }
 }
+function selectModel(id, label) {
+    selectedModelId = id;
+    modelInput.value = label;
+    localStorage.setItem('ha-agent-model', id);
+    modelHintEl.textContent = 'Selected: ' + id;
+    modelListEl.style.display = 'none';
+    updateSession();
+}
 function filterModels() {
-    const needle = (filterInputEl.value || '').trim().toLowerCase();
-    for (const option of modelEl.options) {
-        option.hidden = Boolean(needle && !option.dataset.search.includes(needle));
+    const needle = (modelInput.value || '').trim().toLowerCase();
+    let visibleCount = 0;
+    for (const opt of modelListEl.children) {
+        const match = !needle || opt.dataset.search.includes(needle);
+        opt.style.display = match ? '' : 'none';
+        if (match) visibleCount++;
     }
-    const visible = Array.from(modelEl.options).filter((option) => !option.hidden);
-    if (visible.length && (!modelEl.value || modelEl.selectedOptions[0]?.hidden)) {
-        modelEl.value = visible[0].value;
-        selectedModelId = visible[0].value;
-        modelHintEl.textContent = 'Selected: ' + selectedModelId;
+    modelListEl.style.display = visibleCount > 0 ? '' : 'none';
+    if (!needle && modelListEl.children.length > 0) {
+        modelListEl.style.display = 'none';
     }
 }
 async function executeTool(call) {
@@ -413,8 +434,8 @@ async function sendMessage() {
         if (selectedModel && !selectedModel.supportsImage) {
             const visionModels = availableModels.filter((m) => m.supportsImage);
             if (visionModels.length) {
-                selectedModelId = visionModels[0].id;
-                modelEl.value = selectedModelId;
+                const vm = visionModels[0];
+                selectModel(vm.id, vm.name + ' — ' + vm.id + ' (' + ((Number(vm.promptPrice)||0)+(Number(vm.completionPrice)||0)===0 ? 'free' : 'paid') + (vm.supportsImage ? ' 👁' : '') + ')');
                 modelHintEl.textContent = 'Switched to vision model: ' + selectedModelId;
                 localStorage.setItem('ha-agent-model', selectedModelId);
                 setNotice('Image attached — switched to vision-capable model ' + selectedModelId, true);
@@ -473,29 +494,36 @@ promptEl.addEventListener('keydown', (event) => {
         sendMessage();
     }
 });
-modelEl.addEventListener('change', () => {
-    selectedModelId = modelEl.value || null;
-    if (selectedModelId) {
-        localStorage.setItem('ha-agent-model', selectedModelId);
-        modelHintEl.textContent = 'Selected: ' + selectedModelId;
-        updateSession();
-    }
-});
-filterInputEl.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && filterInputEl.value.trim()) {
+modelInput.addEventListener('input', filterModels);
+modelInput.addEventListener('focus', () => { filterModels(); modelListEl.style.display = ''; });
+modelInput.addEventListener('blur', () => { setTimeout(() => { modelListEl.style.display = 'none'; }, 150); });
+modelInput.addEventListener('keydown', (event) => {
+    const opts = Array.from(modelListEl.children).filter((o) => o.style.display !== 'none');
+    if (event.key === 'ArrowDown') {
         event.preventDefault();
-        modelEl.focus();
-        modelEl.size = 1;
-        modelEl.showPicker?.();
-    }
-    if (event.key === 'Escape') {
-        filterInputEl.value = '';
-        filterModels();
+        const idx = Math.max(0, Math.min(opts.length - 1, (opts.findIndex((o) => o.classList.contains('focused')) || -1) + 1));
+        opts.forEach((o) => o.classList.remove('focused'));
+        if (opts[idx]) opts[idx].classList.add('focused');
+    } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        const idx = Math.max(0, Math.min(opts.length - 1, (opts.findIndex((o) => o.classList.contains('focused')) || 0) - 1));
+        opts.forEach((o) => o.classList.remove('focused'));
+        if (opts[idx]) opts[idx].classList.add('focused');
+    } else if (event.key === 'Enter') {
+        const focused = opts.find((o) => o.classList.contains('focused'));
+        if (focused) selectModel(focused.dataset.id, focused.textContent);
+    } else if (event.key === 'Escape') {
+        modelListEl.style.display = 'none';
     }
 });
 sessionEl.addEventListener('change', () => switchSession(sessionEl.value));
 newSessionButton.addEventListener('click', newSession);
 deleteSessionButton.addEventListener('click', () => deleteSession(currentSessionId));
+document.addEventListener('click', (event) => {
+    if (!modelInput.contains(event.target) && !modelListEl.contains(event.target)) {
+        modelListEl.style.display = 'none';
+    }
+});
 loadSessions();
 loadModels();
 </script>
