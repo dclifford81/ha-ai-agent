@@ -1,6 +1,6 @@
 ---
 name: Home Assistant AI Agent
-version: "1.0.4"
+version: "1.0.5"
 slug: ha_ai_agent
 description: An OpenRouter powered assistant for Home Assistant configuration
 init: false

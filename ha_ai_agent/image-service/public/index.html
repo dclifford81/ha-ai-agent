@@ -66,8 +66,9 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
 </header>
 <div class="model-row">
   <label for="model">Model</label>
-  <select id="model" aria-label="OpenRouter model" data-filter=""><option>Loading models… (type to filter)</option></select>
-  <button id="new-chat" type="button" style="display:none">New chat</button>
+  <input id="model" type="text" list="model-list" aria-label="OpenRouter model" placeholder="Choose a model… (type to filter)" autocomplete="off">
+  <datalist id="model-list"></datalist>
+  <span id="model-hint" style="font-size:11px;color:#9099a6;margin-left:8px"></span>
 </div>
 <div id="notice" class="notice" role="status"></div>
 <main id="messages" aria-live="polite">
@@ -90,8 +91,8 @@ const baseUrl = new URL('./', location.href);
 const endpoint = (path) => new URL('api/agent/' + path, baseUrl).toString();
 const messagesEl = document.getElementById('messages');
 const modelEl = document.getElementById('model');
+const modelHintEl = document.getElementById('model-hint');
 const sessionEl = document.getElementById('session');
-const searchEl = document.getElementById('model-search');
 const promptEl = document.getElementById('prompt');
 const sendButton = document.getElementById('send');
 const noticeEl = document.getElementById('notice');
@@ -103,6 +104,7 @@ let sessions = {};
 let currentSessionId = null;
 let conversation = [];
 let uploadedPaths = [];
+let selectedModelId = null;
 let busy = false;
 
 function setNotice(message, visible = true) {
@@ -295,54 +297,60 @@ async function loadModels() {
         if (!response.ok) throw new Error(data.error || 'Could not load OpenRouter models');
         const models = Array.isArray(data.models) ? data.models : [];
         if (!models.length) throw new Error('OpenRouter returned no models with tool support');
-        modelEl.replaceChildren();
+        const datalist = document.getElementById('model-list');
+        datalist.replaceChildren();
         for (const model of models) {
             const totalPrice = (Number(model.promptPrice) || 0) + (Number(model.completionPrice) || 0);
             const isFree = totalPrice === 0;
             const typeTag = isFree ? 'free' : 'paid';
             const priceLabel = isFree ? 'free' : '$' + (Number(model.promptPrice) || 0).toFixed(4) + ' prompt / $' + (Number(model.completionPrice) || 0).toFixed(4) + ' completion';
+            const label = model.name + ' — ' + model.id + ' (' + typeTag + ')';
             const option = document.createElement('option');
             option.value = model.id;
-            option.textContent = model.name + ' — ' + model.id + ' (' + typeTag + ')';
+            option.label = label;
+            option.textContent = label;
             option.dataset.search = (model.name + ' ' + model.id + ' ' + typeTag + ' ' + priceLabel).toLowerCase();
-            modelEl.append(option);
+            datalist.append(option);
         }
         const preferred = localStorage.getItem('ha-agent-model') || status.defaultModel;
-        if (preferred && models.some((model) => model.id === preferred)) modelEl.value = preferred;
+        selectedModelId = null;
+        const preferredOpt = models.find((model) => model.id === preferred);
+        if (preferredOpt) {
+            modelEl.value = preferredOpt.name + ' — ' + preferredOpt.id + ' (' + (preferredOpt.completionPrice == null ? '' : '') + ')';
+            selectedModelId = preferredOpt.id;
+        }
         const sess = sessions[currentSessionId];
-        if (sess && sess.model && models.some((model) => model.id === sess.model)) modelEl.value = sess.model;
+        if (sess && sess.model && models.some((model) => model.id === sess.model)) {
+            selectedModelId = sess.model;
+            const m = models.find((model) => model.id === sess.model);
+            modelEl.value = m.name + ' — ' + m.id + ' (' + ((Number(m.promptPrice)||0)+(Number(m.completionPrice)||0)===0 ? 'free' : 'paid') + ')';
+        }
         modelEl.disabled = false;
-        modelEl.addEventListener('input', filterModels);
-        modelEl.addEventListener('keydown', (event) => {
-            if (event.key.length === 1 && /[A-Za-z0-9 ]/.test(event.key)) {
-                modelEl.dataset.filter += event.key.toLowerCase();
-                filterModels();
-            }
-            if (event.key === 'Backspace') {
-                modelEl.dataset.filter = modelEl.dataset.filter.slice(0, -1);
-                filterModels();
-            }
-            if (event.key === 'Escape') {
-                modelEl.dataset.filter = '';
-                filterModels();
-            }
-        });
-        modelEl.addEventListener('change', () => { modelEl.dataset.filter = ''; filterModels(); localStorage.setItem('ha-agent-model', modelEl.value); updateSession(); });
+        modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : 'Type to filter';
+        modelEl.addEventListener('input', onModelInput);
+        modelEl.addEventListener('change', onModelChange);
     } catch (error) {
         setNotice(error.message);
         sendButton.disabled = true;
     }
 }
-function filterModels() {
-    const needle = modelEl.dataset.filter || '';
-    for (const option of modelEl.options) {
-        option.hidden = Boolean(needle && !option.dataset.search.includes(needle));
+function resolveModelId(text) {
+    if (!text) return null;
+    const datalist = document.getElementById('model-list');
+    for (const option of datalist.options) {
+        if (option.value === text) return option.value;
+        if (String(option.label || '').toLowerCase() === text.toLowerCase()) return option.value;
+        if (String(option.value).toLowerCase() === text.toLowerCase()) return option.value;
     }
-    const visible = Array.from(modelEl.options).filter((option) => !option.hidden);
-    if (visible.length && (!modelEl.value || modelEl.selectedOptions[0]?.hidden)) {
-        modelEl.value = visible[0].value;
-    }
-    modelEl.disabled = false;
+    return null;
+}
+function onModelInput() {
+    modelHintEl.textContent = '';
+    selectedModelId = null;
+}
+function onModelChange() {
+    selectedModelId = resolveModelId(modelEl.value.trim());
+    modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : (modelEl.value.trim() ? 'No matching model' : 'Type to filter');
 }
 async function executeTool(call) {
     const name = call.function && call.function.name;
@@ -369,7 +377,7 @@ async function executeTool(call) {
 async function runAgent() {
     for (let round = 0; round < 8; round++) {
         const data = await postJson(endpoint('chat'), {
-            model: modelEl.value,
+            model: selectedModelId,
             messages: conversation
         });
         const assistant = data.message;
@@ -393,8 +401,8 @@ async function sendMessage() {
     if (busy) return;
     const prompt = promptEl.value.trim();
     if (!prompt && !uploadedPaths.length) return;
-    const model = modelEl.value;
-    if (!model) return setNotice('Choose a model that supports tool calls.');
+    const model = selectedModelId;
+    if (!model) return setNotice('Choose a model from the list.');
     let content = prompt;
     if (uploadedPaths.length) {
         content += (content ? '\n\n' : '') + 'Uploaded files (use read_file to inspect supported text files):\n' +
@@ -445,7 +453,13 @@ promptEl.addEventListener('keydown', (event) => {
         sendMessage();
     }
 });
-modelEl.addEventListener('change', () => { localStorage.setItem('ha-agent-model', modelEl.value); updateSession(); });
+modelEl.addEventListener('change', () => {
+    onModelChange();
+    if (selectedModelId) {
+        localStorage.setItem('ha-agent-model', selectedModelId);
+        updateSession();
+    }
+});
 sessionEl.addEventListener('change', () => switchSession(sessionEl.value));
 newSessionButton.addEventListener('click', newSession);
 deleteSessionButton.addEventListener('click', () => deleteSession(currentSessionId));
