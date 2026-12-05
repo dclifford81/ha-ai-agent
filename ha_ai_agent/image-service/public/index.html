@@ -372,7 +372,7 @@ button.delete:hover{background:#4a292d}
     </span>
     <span class="brand-text">
       <h1>Home Assistant AI Agent</h1>
-      <span class="version-badge">v1.1.9</span>
+      <span class="version-badge">v1.1.10</span>
     </span>
   </div>
   <div class="session-bar">
@@ -577,9 +577,11 @@ function switchSession(id) {
     renderSessionSelect();
     const sess = sessions[id];
     conversation = sess.messages.slice();
-    modelEl.value = sess.model || '';
-    selectedModelId = sess.model || null;
-    localStorage.setItem('ha-agent-model', sess.model || '');
+    const model = sess.model && availableModels.some((m) => m.id === sess.model)
+        ? sess.model
+        : defaultModelId();
+    revealFilterFor(model);
+    applyModel(model);
     messagesEl.replaceChildren();
     if (conversation.length === 0) {
         showMessage('system', 'New conversation. Choose a model and ask about your Home Assistant setup.');
@@ -593,13 +595,14 @@ function switchSession(id) {
 }
 function newSession() {
     const id = uuid();
-    sessions[id] = { id, title: 'New chat', updatedAt: Date.now(), messages: [], model: '' };
+    const model = defaultModelId() || '';
+    sessions[id] = { id, title: 'New chat', updatedAt: Date.now(), messages: [], model };
     currentSessionId = id;
     saveSessions();
     renderSessionSelect();
     conversation = [];
-    modelEl.value = '';
-    selectedModelId = null;
+    revealFilterFor(model);
+    applyModel(model);
     messagesEl.replaceChildren();
     showMessage('system', 'New conversation. Choose a model and ask about your Home Assistant setup.');
     promptEl.focus();
@@ -628,6 +631,37 @@ function updateSession() {
     }
     renderSessionSelect();
     saveSessions();
+}
+function isFreeModel(model) {
+    return ((Number(model.promptPrice) || 0) + (Number(model.completionPrice) || 0)) === 0;
+}
+// The model a chat with no model of its own starts on. Prefer a free vision model
+// so the default never costs anything and can still accept an attached image.
+function defaultModelId() {
+    if (!availableModels.length) return null;
+    const nemotron = availableModels.find((m) => m.supportsImage && isFreeModel(m) && /nemotron.*vl/i.test(m.name + ' ' + m.id));
+    if (nemotron) return nemotron.id;
+    const freeVision = availableModels.find((m) => m.supportsImage && isFreeModel(m));
+    if (freeVision) return freeVision.id;
+    const free = availableModels.find((m) => isFreeModel(m));
+    if (free) return free.id;
+    return availableModels[0].id;
+}
+// Selecting a model the Free/Paid chips currently hide would leave the dropdown blank.
+function revealFilterFor(id) {
+    const option = Array.from(modelEl.options).find((o) => o.value === id);
+    if (!option) return;
+    const chip = document.getElementById(option.dataset.type === 'free' ? 'filter-free' : 'filter-paid');
+    if (chip && !chip.checked) {
+        chip.checked = true;
+        filterModels();
+    }
+}
+function applyModel(id) {
+    selectedModelId = id || null;
+    modelEl.value = id || '';
+    modelHintEl.textContent = id ? 'Selected: ' + id : '—';
+    localStorage.setItem('ha-agent-model', id || '');
 }
 async function loadModels() {
     try {
@@ -664,21 +698,11 @@ async function loadModels() {
             modelEl.append(option);
         }
         const sess = sessions[currentSessionId];
-        const nemotron = models.find((m) => m.supportsImage && (Number(m.promptPrice) || 0) === 0 && /nemotron.*vl/i.test(m.name + ' ' + m.id));
-        selectedModelId = null;
-        if (sess && sess.model && models.some((m) => m.id === sess.model)) {
-            modelEl.value = sess.model;
-            selectedModelId = sess.model;
-        } else if (nemotron) {
-            modelEl.value = nemotron.id;
-            selectedModelId = nemotron.id;
-            modelHintEl.textContent = 'Default (vision/free): ' + nemotron.id;
-        } else if (models.length) {
-            modelEl.value = models[0].id;
-            selectedModelId = models[0].id;
-        }
-        modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : '—';
-        modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : '—';
+        const remembered = sess && sess.model && models.some((m) => m.id === sess.model)
+            ? sess.model
+            : defaultModelId();
+        revealFilterFor(remembered);
+        applyModel(remembered);
     } catch (error) {
         setNotice(error.message);
         sendButton.disabled = true;
