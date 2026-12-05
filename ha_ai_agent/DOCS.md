@@ -16,6 +16,36 @@ Set openrouter_api_key in the Configuration tab, then start the app. The optiona
 
 The browser sends prompts and requested tool results to this app. The app sends the conversation to OpenRouter using the configured key. Uploaded files stay under /data/uploads; only a file the model asks to read is returned to the conversation.
 
+## Choosing a model
+
+Only models that advertise tool calling are listed, because a model that cannot call tools cannot do anything here. Tool support alone is not enough though - a weak model will invent trigger names, ignore an error it was just given, and repeat a call it has already made. Those are model problems, not app problems, and no amount of prompt text fully fixes them.
+
+The model dropdown marks the ones that hold up at multi-step tool use with a star. New chats default to a starred free model. Free models that are not starred still work, and the hint under the dropdown says so; if one starts looping or ignoring instructions, switch to a starred model.
+
+Current starred free models (matched by family, since OpenRouter retires free ids often):
+
+| Model | Why |
+| --- | --- |
+| NVIDIA Nemotron 3 Ultra | 550B MoE built for reasoning and orchestration; the strongest free option for tool-heavy work |
+| Particle-1 | Post-trained for agentic work: terminal workflows, codebase changes, multi-step tool use |
+| NVIDIA Nemotron 3.5 Super VL | Same family, and also accepts images, documents and screenshots |
+| Google Gemma 4 31B / 26B | Reliable instruction following and a 256K context |
+| Recursive Flint | Small but built specifically for coding agents and multi-turn tool use |
+
+Deliberately not starred: `openrouter/free` (picks a model at random per request, so behaviour is inconsistent), stealth and preview models (they get withdrawn without notice), and very small models that cannot plan reliably.
+
+Paid models are listed too and are usually better. If the free models keep looping, switching to a strong paid model is the single biggest improvement available - larger than any setting in this app.
+
+### What the app does to compensate
+
+Because free models are both weaker and rate limited, the app carries some of the load itself:
+
+- **Retries transient failures.** A 429 or 5xx is retried up to three times with backoff (1.5s, 4s, 9s). A 400, which means the request itself is wrong, is not retried.
+- **Truncates and dedupes tool results**, so an MCP server that re-sends the same 80 KB reference on every call does not crowd out the actual task.
+- **Refuses to replay a failed call.** An identical tool call that has already failed twice is not run again; the model is told why instead.
+- **Stops a stuck turn.** Five rounds in a row where every tool call failed ends the turn with an explanation rather than burning the budget.
+- **Enforces what no model can bypass**: approval gating, the /config path restriction, and the sensitive-file blocklist.
+
 ## Tool approvals
 
 Reading files and checking the HA configuration do not prompt for approval. Before a write_file or run_command action, the interface displays the exact arguments. Approving permits that one action. Declining returns a refusal to the model.

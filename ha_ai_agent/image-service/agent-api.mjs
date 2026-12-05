@@ -452,10 +452,53 @@ async function getModels() {
             contextLength: model.context_length || null,
             promptPrice: model.pricing?.prompt || null,
             completionPrice: model.pricing?.completion || null,
-            supportsImage: Array.isArray(model.architecture?.input_modalities) && model.architecture.input_modalities.includes('image')
+            supportsImage: Array.isArray(model.architecture?.input_modalities) && model.architecture.input_modalities.includes('image'),
+            recommended: isRecommended(model.id)
         }))
     };
     return modelCache.data;
+}
+
+// Free models that actually hold up at multi-step tool use: they follow instructions,
+// read a validation error and correct it, and do not invent trigger names. Kept as
+// patterns rather than exact ids because OpenRouter retires and renames free models often
+// - the add-on previously defaulted to a model that no longer exists at all.
+const RECOMMENDED_MODELS = [
+    /^nvidia\/nemotron-3-ultra/i,
+    /^particle-ai\/particle-1/i,
+    /^nvidia\/nemotron-3\.5-super-vl/i,
+    /^google\/gemma-4-31b/i,
+    /^google\/gemma-4-26b/i,
+    /^recursive\/flint/i
+];
+
+function isRecommended(modelId) {
+    return RECOMMENDED_MODELS.some((pattern) => pattern.test(String(modelId || '')));
+}
+
+// Free tiers are rate limited hard, and a 429 or 5xx is usually momentary. Retrying with
+// backoff turns a lost turn into a slower one.
+const RETRY_STATUSES = [429, 500, 502, 503, 504];
+const RETRY_DELAYS_MS = [1500, 4000, 9000];
+
+async function chatCompletion(body) {
+    let status = 0;
+    let message = 'OpenRouter request failed';
+    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+        const response = await fetch(API_ROOT + '/chat/completions', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + API_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(120000)
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (response.ok) return { ok: true, payload, attempts: attempt + 1 };
+        status = response.status;
+        message = payload.error?.message || message;
+        if (!RETRY_STATUSES.includes(response.status) || attempt === RETRY_DELAYS_MS.length) break;
+        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+    }
+    return { ok: false, status, message };
 }
 
 function commandEnvironment(includeSupervisorToken = false) {
@@ -586,23 +629,22 @@ function register(app) {
         catch (error) { return res.status(400).json({ error: error.message }); }
 
         try {
-            const response = await fetch(API_ROOT + '/chat/completions', {
-                method: 'POST',
-                headers: { Authorization: 'Bearer ' + API_KEY, 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    model,
-                    messages: [{ role: 'system', content: systemPrompt() }, ...messages],
-                    tools: await buildToolDefinitions(),
-                    tool_choice: 'auto'
-                }),
-                signal: AbortSignal.timeout(120000)
+            const result = await chatCompletion({
+                model,
+                messages: [{ role: 'system', content: systemPrompt() }, ...messages],
+                tools: await buildToolDefinitions(),
+                tool_choice: 'auto'
             });
-            const payload = await response.json().catch(() => ({}));
-            if (!response.ok) {
-                return res.status(response.status === 429 ? 429 : 502).json({
-                    error: payload.error?.message || 'OpenRouter request failed'
-                });
+            if (!result.ok) {
+                if (result.status === 429) {
+                    return res.status(429).json({
+                        error: result.message + ' — retried ' + RETRY_DELAYS_MS.length +
+                            ' times. Free models are rate limited; wait a few seconds, or pick another recommended model.'
+                    });
+                }
+                return res.status(502).json({ error: result.message });
             }
+            const payload = result.payload;
             const message = payload.choices?.[0]?.message;
             if (!message) return res.status(502).json({ error: 'OpenRouter returned no assistant message' });
 

@@ -497,7 +497,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.19</span>
+      <span class="version-badge">v1.1.20</span>
     </span>
   </div>
   <div class="session-bar">
@@ -781,17 +781,28 @@ function updateSession() {
 function isFreeModel(model) {
     return ((Number(model.promptPrice) || 0) + (Number(model.completionPrice) || 0)) === 0;
 }
-// The model a chat with no model of its own starts on. Prefer a free vision model
-// so the default never costs anything and can still accept an attached image.
+// The model a chat with no model of its own starts on. Tool use is the whole point of this
+// app, so prefer a free model that has been reliable at multi-step tool calling over one
+// that merely happens to accept images. The server marks which ones qualify.
 function defaultModelId() {
     if (!availableModels.length) return null;
-    const nemotron = availableModels.find((m) => m.supportsImage && isFreeModel(m) && /nemotron.*vl/i.test(m.name + ' ' + m.id));
-    if (nemotron) return nemotron.id;
+    const recommended = availableModels.find((m) => m.recommended && isFreeModel(m));
+    if (recommended) return recommended.id;
     const freeVision = availableModels.find((m) => m.supportsImage && isFreeModel(m));
     if (freeVision) return freeVision.id;
     const free = availableModels.find((m) => isFreeModel(m));
     if (free) return free.id;
     return availableModels[0].id;
+}
+// A free model that is not on the recommended list usually still works, but it is where
+// the looping and the invented trigger names come from, so say so rather than hide it.
+function modelHint(id) {
+    if (!id) return '—';
+    const model = availableModels.find((m) => m.id === id);
+    if (!model) return 'Selected: ' + id;
+    if (model.recommended) return '★ Recommended: ' + id;
+    if (isFreeModel(model)) return 'Selected: ' + id + ' — not a recommended model; if it loops or ignores instructions, switch to a ★ one';
+    return 'Selected: ' + id;
 }
 // Selecting a model the Free/Paid chips currently hide would leave the dropdown blank.
 function revealFilterFor(id) {
@@ -806,7 +817,7 @@ function revealFilterFor(id) {
 function applyModel(id) {
     selectedModelId = id || null;
     modelEl.value = id || '';
-    modelHintEl.textContent = id ? 'Selected: ' + id : '—';
+    modelHintEl.textContent = modelHint(id);
     localStorage.setItem('ha-agent-model', id || '');
 }
 async function loadModels() {
@@ -838,7 +849,7 @@ async function loadModels() {
             const isFree = totalPrice === 0;
             const typeTag = isFree ? 'free' : 'paid';
             const priceLabel = isFree ? 'free' : '$' + (Number(model.promptPrice) || 0).toFixed(4) + ' prompt / $' + (Number(model.completionPrice) || 0).toFixed(4) + ' completion';
-            const label = model.name + ' — ' + model.id + ' (' + typeTag + ')' + (model.supportsImage ? ' 👁' : '');
+            const label = (model.recommended ? '★ ' : '') + model.name + ' — ' + model.id + ' (' + typeTag + ')' + (model.supportsImage ? ' 👁' : '');
             const option = document.createElement('option');
             option.value = model.id;
             option.textContent = label;
@@ -859,7 +870,7 @@ async function loadModels() {
 function selectModel(id) {
     selectedModelId = id;
     localStorage.setItem('ha-agent-model', id);
-    modelHintEl.textContent = 'Selected: ' + id;
+    modelHintEl.textContent = modelHint(id);
     updateSession();
 }
 function filterModels() {
@@ -872,7 +883,7 @@ function filterModels() {
         if (typeMatch) visibleCount++;
     }
     modelEl.disabled = visibleCount === 0;
-    modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : '—';
+    modelHintEl.textContent = modelHint(selectedModelId);
 }
 async function executeTool(call) {
     const name = call.function && call.function.name;
@@ -1134,7 +1145,7 @@ promptEl.addEventListener('keydown', (event) => {
 modelEl.addEventListener('change', () => {
     selectedModelId = modelEl.value || null;
     localStorage.setItem('ha-agent-model', selectedModelId);
-    modelHintEl.textContent = 'Selected: ' + selectedModelId;
+    modelHintEl.textContent = modelHint(selectedModelId);
     updateSession();
 });
 sessionEl.addEventListener('change', () => switchSession(sessionEl.value));
