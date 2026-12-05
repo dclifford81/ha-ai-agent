@@ -1,0 +1,16 @@
+---
+configuration:
+  openrouter_api_key:
+    name: OpenRouter API key
+    description: >-
+      The API key used by this add-on to reach OpenRouter. The key stays on the
+      server and is not sent to the browser. Set it here, then restart the app.
+  openrouter_base_url:
+    name: OpenRouter API base URL
+    description: >-
+      OpenAI-compatible API base URL. The default is https://openrouter.ai/api.
+  openrouter_model:
+    name: Initial model
+    description: >-
+      Optional model ID to select when the agent opens. You can choose another
+      tool-capable model from the model picker at any time.

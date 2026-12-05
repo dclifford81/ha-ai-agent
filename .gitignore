@@ -1,0 +1,22 @@
+# Dependencies and generated files
+node_modules/
+package-lock.json
+npm-debug.log
+*.log
+dist/
+build/
+
+# Local secrets and configuration
+.env
+.env.*
+!.env.example
+config/
+*.backup.json
+
+# Editor and operating system files
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

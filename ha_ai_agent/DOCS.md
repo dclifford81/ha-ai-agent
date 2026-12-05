@@ -1,0 +1,41 @@
+# Documentation
+
+## Install and set up
+
+On Home Assistant OS, access the local apps folder through Samba share or Terminal & SSH. Copy this app folder into /local_apps/ha_ai_agent. In Home Assistant, open Settings → Apps → Install app, select ⋮ → Check for updates, and install Home Assistant AI Agent from Local apps.
+
+Set openrouter_api_key in the Configuration tab, then start the app. The optional openrouter_model value sets the starting model. The picker remembers its previous selection in the browser.
+
+## Configuration
+
+- openrouter_api_key: required. The server uses it for model discovery and chat.
+- openrouter_base_url: defaults to https://openrouter.ai/api.
+- openrouter_model: optional starting model ID.
+
+## Data flow
+
+The browser sends prompts and requested tool results to this app. The app sends the conversation to OpenRouter using the configured key. Uploaded files stay under /data/uploads; only a file the model asks to read is returned to the conversation.
+
+## Tool approvals
+
+Reading files and checking the HA configuration do not prompt for approval. Before a write_file or run_command action, the interface displays the exact arguments. Approving permits that one action. Declining returns a refusal to the model.
+
+Shell commands run from /config in the app container. The app key is removed from their environment. The Supervisor token is also removed except while running the built-in Home Assistant configuration check.
+
+## Local development
+
+Build from the repository root:
+
+    docker build \
+      --build-arg BUILD_VERSION=dev \
+      --build-arg BUILD_ARCH=amd64 \
+      -t local/ha-ai-agent \
+      ./ha_ai_agent
+
+For local browser access, set ALLOW_DIRECT_ACCESS=1 and mount a disposable Home Assistant configuration directory at /config. Never publish the development port to an untrusted network.
+
+For detailed local installation guidance, see [Home Assistant's first app guide](https://contributors.home-assistant.io/apps/first-app/).
+
+## License
+
+MIT. See [LICENSE](../LICENSE).

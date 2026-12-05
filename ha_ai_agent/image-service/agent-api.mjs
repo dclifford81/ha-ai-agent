@@ -1,0 +1,392 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+
+const API_KEY = process.env.OPENROUTER_API_KEY || '';
+const BASE_URL = (process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api').replace(/\/+$/, '');
+const API_ROOT = /\/v1$/i.test(BASE_URL) ? BASE_URL : BASE_URL + '/v1';
+const CONFIG_ROOT = (() => {
+    try { return fs.realpathSync(process.env.AGENT_CONFIG_ROOT || '/config'); }
+    catch { return path.resolve(process.env.AGENT_CONFIG_ROOT || '/config'); }
+})();
+const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || '/data/uploads');
+const MAX_FILE_BYTES = 256 * 1024;
+const MAX_WRITE_BYTES = 1024 * 1024;
+const MAX_TOOL_OUTPUT = 32 * 1024;
+const MODEL_CACHE_MS = 10 * 60 * 1000;
+const MAX_TOOL_CALLS_PER_TURN = 8;
+const pendingApprovals = new Map();
+let modelCache = { expires: 0, data: [] };
+
+const TOOL_DEFINITIONS = [
+    {
+        type: 'function',
+        function: {
+            name: 'list_files',
+            description: 'List files and folders in /config or /data/uploads. Sensitive paths are hidden.',
+            parameters: {
+                type: 'object',
+                properties: { path: { type: 'string', description: 'Folder path; defaults to /config' } }
+            }
+        }
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'read_file',
+            description: 'Read a text file from /config or /data/uploads. Sensitive files are blocked.',
+            parameters: {
+                type: 'object',
+                properties: { path: { type: 'string', description: 'Absolute file path' } },
+                required: ['path']
+            }
+        }
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'write_file',
+            description: 'Create or replace a text file under /config. The user must approve the exact write in the UI.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    path: { type: 'string', description: 'Absolute path under /config' },
+                    content: { type: 'string', description: 'Complete new file contents' }
+                },
+                required: ['path', 'content']
+            }
+        }
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'run_command',
+            description: 'Run a shell command in /config. The user must approve the exact command in the UI.',
+            parameters: {
+                type: 'object',
+                properties: { command: { type: 'string', description: 'Shell command to run' } },
+                required: ['command']
+            }
+        }
+    },
+    {
+        type: 'function',
+        function: {
+            name: 'check_ha_config',
+            description: 'Run Home Assistant configuration validation with ha core check.',
+            parameters: { type: 'object', properties: {} }
+        }
+    }
+];
+
+const SYSTEM_PROMPT = [
+    'You are the Home Assistant configuration assistant in a custom Home Assistant add-on.',
+    'Help the user understand, inspect, and improve files in /config.',
+    'Use list_files and read_file to inspect before proposing edits. Use write_file for edits and check_ha_config to validate Home Assistant YAML.',
+    'The UI asks the user to approve every write_file and run_command call. Do not claim a change or command ran until its tool result confirms it.',
+    'Keep changes focused. Do not read or request secrets, credentials, private keys, or .storage data.',
+    'Uploaded files are available under /data/uploads. read_file can inspect supported text files there.',
+    'Explain important changes and validation results briefly.'
+].join(' ');
+
+function trimOutput(value) {
+    const text = String(value ?? '');
+    if (Buffer.byteLength(text, 'utf8') <= MAX_TOOL_OUTPUT) return text;
+    return Buffer.from(text, 'utf8').subarray(0, MAX_TOOL_OUTPUT).toString('utf8') + '\n[output truncated]';
+}
+
+function isInside(root, target) {
+    const relative = path.relative(root, target);
+    return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
+}
+
+function isSensitivePath(target) {
+    const normalized = target.split(path.sep);
+    const basename = normalized.at(-1) || '';
+    if (normalized.some((part) => ['.git', '.storage', '.ssh', '.cloud'].includes(part))) return true;
+    if (['.env', '.git-credentials', 'secrets.yaml', 'secrets.yml'].includes(basename)) return true;
+    return /\.(pem|key)$/i.test(basename);
+}
+
+function rootsForPath(requested) {
+    if (typeof requested !== 'string' || !requested.trim() || requested.includes('\0')) {
+        throw new Error('A valid path is required');
+    }
+    const candidate = path.resolve(requested);
+    for (const root of [CONFIG_ROOT, UPLOAD_DIR]) {
+        if (!isInside(root, candidate)) continue;
+        let real;
+        try { real = fs.realpathSync(candidate); } catch { throw new Error('Path not found'); }
+        if (!isInside(root, real) || isSensitivePath(real)) throw new Error('Path is not allowed');
+        return real;
+    }
+    throw new Error('Path must be under /config or /data/uploads');
+}
+
+function resolveWritablePath(requested) {
+    if (typeof requested !== 'string' || !requested.trim() || requested.includes('\0')) {
+        throw new Error('A valid file path is required');
+    }
+    const target = path.resolve(CONFIG_ROOT, requested);
+    if (!isInside(CONFIG_ROOT, target) || target === CONFIG_ROOT || isSensitivePath(target)) {
+        throw new Error('Writes are limited to non-sensitive files under /config');
+    }
+    let parent;
+    try { parent = fs.realpathSync(path.dirname(target)); } catch { throw new Error('The parent folder must already exist'); }
+    if (!isInside(CONFIG_ROOT, parent) || isSensitivePath(parent)) throw new Error('Parent folder is not allowed');
+    try {
+        const existing = fs.realpathSync(target);
+        if (!isInside(CONFIG_ROOT, existing) || isSensitivePath(existing)) throw new Error('Target path is not allowed');
+        if (!fs.statSync(existing).isFile()) throw new Error('Target is not a file');
+    } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+    }
+    return target;
+}
+
+function execFileResult(command, args, options) {
+    return new Promise((resolve) => {
+        execFile(command, args, options, (error, stdout, stderr) => {
+            resolve({
+                code: error ? (Number.isInteger(error.code) ? error.code : 1) : 0,
+                stdout: stdout || '',
+                stderr: stderr || '',
+                error: error ? error.message : ''
+            });
+        });
+    });
+}
+
+function cleanExpiredApprovals() {
+    const now = Date.now();
+    for (const [token, pending] of pendingApprovals) {
+        if (pending.expires < now) pendingApprovals.delete(token);
+    }
+    while (pendingApprovals.size > 100) pendingApprovals.delete(pendingApprovals.keys().next().value);
+}
+
+function normalizeMessages(value) {
+    if (!Array.isArray(value) || value.length > 100) throw new Error('Conversation is too long');
+    return value.map((message) => {
+        if (!message || typeof message !== 'object') throw new Error('Invalid conversation message');
+        if (message.role === 'user') {
+            if (typeof message.content !== 'string' || message.content.length > 100000) throw new Error('Invalid user message');
+            return { role: 'user', content: message.content };
+        }
+        if (message.role === 'assistant') {
+            const content = typeof message.content === 'string' ? message.content : null;
+            const normalized = { role: 'assistant', content };
+            if (Array.isArray(message.tool_calls)) {
+                normalized.tool_calls = message.tool_calls.slice(0, MAX_TOOL_CALLS_PER_TURN).map((call) => ({
+                    id: String(call.id || '').slice(0, 200),
+                    type: 'function',
+                    function: {
+                        name: String(call.function?.name || '').slice(0, 100),
+                        arguments: String(call.function?.arguments || '{}').slice(0, 20000)
+                    }
+                }));
+            }
+            return normalized;
+        }
+        if (message.role === 'tool') {
+            if (typeof message.content !== 'string' || message.content.length > 50000) throw new Error('Invalid tool result');
+            return {
+                role: 'tool',
+                tool_call_id: String(message.tool_call_id || '').slice(0, 200),
+                content: message.content
+            };
+        }
+        throw new Error('Unsupported conversation role');
+    });
+}
+
+async function getModels() {
+    if (!API_KEY) throw new Error('Set openrouter_api_key in the add-on Configuration tab');
+    if (modelCache.expires > Date.now()) return modelCache.data;
+    const response = await fetch(API_ROOT + '/models?supported_parameters=tools&sort=most-popular', {
+        headers: { Authorization: 'Bearer ' + API_KEY },
+        signal: AbortSignal.timeout(20000)
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error?.message || 'OpenRouter model list request failed');
+    const data = Array.isArray(payload.data) ? payload.data : [];
+    modelCache = {
+        expires: Date.now() + MODEL_CACHE_MS,
+        data: data.slice(0, 500).map((model) => ({
+            id: model.id,
+            name: model.name || model.id,
+            contextLength: model.context_length || null,
+            promptPrice: model.pricing?.prompt || null,
+            completionPrice: model.pricing?.completion || null
+        }))
+    };
+    return modelCache.data;
+}
+
+function commandEnvironment(includeSupervisorToken = false) {
+    const env = { ...process.env };
+    delete env.OPENROUTER_API_KEY;
+    if (!includeSupervisorToken) delete env.SUPERVISOR_TOKEN;
+    return env;
+}
+
+async function runTool(name, args) {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Tool arguments must be an object');
+
+    if (name === 'list_files') {
+        const directory = rootsForPath(args.path || CONFIG_ROOT);
+        if (!fs.statSync(directory).isDirectory()) throw new Error('Path is not a folder');
+        const entries = fs.readdirSync(directory, { withFileTypes: true })
+            .filter((entry) => entry.name !== '.git' && !isSensitivePath(path.join(directory, entry.name)))
+            .slice(0, 500)
+            .map((entry) => {
+                const full = path.join(directory, entry.name);
+                let stat;
+                try { stat = fs.statSync(full); } catch { return null; }
+                return { name: entry.name, path: full, type: stat.isDirectory() ? 'directory' : 'file', size: stat.isDirectory() ? null : stat.size };
+            })
+            .filter(Boolean)
+            .sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));
+        return { ok: true, path: directory, entries };
+    }
+
+    if (name === 'read_file') {
+        const file = rootsForPath(args.path);
+        const stat = fs.statSync(file);
+        if (!stat.isFile()) throw new Error('Path is not a file');
+        if (stat.size > MAX_FILE_BYTES) throw new Error('File is larger than 256 KB');
+        const buffer = fs.readFileSync(file);
+        if (buffer.includes(0)) throw new Error('Binary files cannot be read as text');
+        return { ok: true, path: file, content: buffer.toString('utf8') };
+    }
+
+    if (name === 'write_file') {
+        if (typeof args.content !== 'string') throw new Error('File content must be text');
+        if (Buffer.byteLength(args.content, 'utf8') > MAX_WRITE_BYTES) throw new Error('File writes are limited to 1 MB');
+        const target = resolveWritablePath(args.path);
+        let mode = 0o644;
+        try { mode = fs.statSync(target).mode & 0o777; } catch { /* new file */ }
+        const temporary = path.join(path.dirname(target), '.' + path.basename(target) + '.' + randomUUID() + '.tmp');
+        try {
+            fs.writeFileSync(temporary, args.content, { encoding: 'utf8', mode, flag: 'wx' });
+            fs.renameSync(temporary, target);
+        } finally {
+            try { fs.unlinkSync(temporary); } catch { /* already renamed */ }
+        }
+        return { ok: true, path: target, bytes: Buffer.byteLength(args.content, 'utf8') };
+    }
+
+    if (name === 'run_command') {
+        if (typeof args.command !== 'string' || !args.command.trim() || args.command.length > 5000) {
+            throw new Error('Command must be between 1 and 5000 characters');
+        }
+        const result = await execFileResult('/bin/bash', ['-lc', args.command], {
+            cwd: CONFIG_ROOT, env: commandEnvironment(), timeout: 120000, maxBuffer: 512 * 1024
+        });
+        return { ok: result.code === 0, exitCode: result.code, output: trimOutput([result.stdout, result.stderr].filter(Boolean).join('\n')), error: result.error };
+    }
+
+    if (name === 'check_ha_config') {
+        const result = await execFileResult('ha', ['core', 'check', '--raw-json'], {
+            cwd: CONFIG_ROOT, env: commandEnvironment(true), timeout: 180000, maxBuffer: 1024 * 1024
+        });
+        let parsed = null;
+        try { parsed = JSON.parse(result.stdout); } catch { /* plain CLI output */ }
+        const ok = parsed ? parsed.result === 'ok' : result.code === 0;
+        return { ok, output: trimOutput(parsed?.message || [result.stdout, result.stderr].filter(Boolean).join('\n')) };
+    }
+
+    throw new Error('Unknown tool: ' + name);
+}
+
+function register(app) {
+    app.get('/api/agent/status', (req, res) => {
+        res.json({ configured: Boolean(API_KEY), defaultModel: process.env.OPENROUTER_MODEL || '' });
+    });
+
+    app.get('/api/agent/models', async (req, res) => {
+        try {
+            res.json({ models: await getModels() });
+        } catch (error) {
+            res.status(API_KEY ? 502 : 503).json({ error: error.message });
+        }
+    });
+
+    app.post('/api/agent/chat', async (req, res) => {
+        if (!API_KEY) return res.status(503).json({ error: 'Set openrouter_api_key in the add-on Configuration tab' });
+        const model = req.body?.model;
+        if (typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}$/.test(model)) {
+            return res.status(400).json({ error: 'Choose a valid model from the model list' });
+        }
+
+        let messages;
+        try { messages = normalizeMessages(req.body.messages); }
+        catch (error) { return res.status(400).json({ error: error.message }); }
+
+        try {
+            const response = await fetch(API_ROOT + '/chat/completions', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer ' + API_KEY, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    model,
+                    messages: [{ role: 'system', content: SYSTEM_PROMPT }, ...messages],
+                    tools: TOOL_DEFINITIONS,
+                    tool_choice: 'auto'
+                }),
+                signal: AbortSignal.timeout(120000)
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                return res.status(response.status === 429 ? 429 : 502).json({
+                    error: payload.error?.message || 'OpenRouter request failed'
+                });
+            }
+            const message = payload.choices?.[0]?.message;
+            if (!message) return res.status(502).json({ error: 'OpenRouter returned no assistant message' });
+
+            const assistant = {
+                role: 'assistant',
+                content: typeof message.content === 'string' ? message.content : '',
+                tool_calls: Array.isArray(message.tool_calls) ? message.tool_calls.slice(0, MAX_TOOL_CALLS_PER_TURN) : []
+            };
+            cleanExpiredApprovals();
+            for (const call of assistant.tool_calls) {
+                const name = call.function?.name;
+                if (!['write_file', 'run_command'].includes(name)) continue;
+                let args = {};
+                try { args = JSON.parse(call.function.arguments || '{}'); } catch { /* UI reports malformed arguments */ }
+                const approvalToken = randomUUID();
+                pendingApprovals.set(approvalToken, { name, args, expires: Date.now() + 5 * 60 * 1000 });
+                call.approval_token = approvalToken;
+            }
+            res.json({ message: assistant, finishReason: payload.choices?.[0]?.finish_reason || '' });
+        } catch (error) {
+            res.status(502).json({ error: error.name === 'TimeoutError' ? 'OpenRouter request timed out' : error.message });
+        }
+    });
+
+    app.post('/api/agent/tool', async (req, res) => {
+        const { name, args, approval_token: token, approved } = req.body || {};
+        if (['write_file', 'run_command'].includes(name)) {
+            const pending = pendingApprovals.get(token);
+            if (!pending || pending.expires < Date.now() || pending.name !== name || approved !== true) {
+                pendingApprovals.delete(token);
+                return res.status(403).json({ error: 'This action needs a fresh approval in the chat' });
+            }
+            pendingApprovals.delete(token);
+            try {
+                if (JSON.stringify(args) !== JSON.stringify(pending.args)) return res.status(400).json({ error: 'Approved arguments changed' });
+            } catch {
+                return res.status(400).json({ error: 'Invalid approved arguments' });
+            }
+        }
+        try {
+            res.json(await runTool(name, args));
+        } catch (error) {
+            res.status(400).json({ ok: false, error: error.message });
+        }
+    });
+}
+
+export { register };

@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>Home Assistant AI Agent</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#17191d;color:#eef0f3}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;flex-direction:column}
+button,input,select,textarea{font:inherit}
+button,a,.model-row select,.model-row input{border-radius:8px}
+button{border:1px solid #3b414b;background:#252a32;color:#eef0f3;padding:9px 13px;cursor:pointer}
+button:hover{background:#303743}
+button:disabled{opacity:.5;cursor:default}
+a{color:#c5dcff;text-decoration:none}
+.top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 20px;background:#20242a;border-bottom:1px solid #353b45}
+h1{font-size:17px;margin:0 0 3px;font-weight:650}
+.sub{font-size:12px;color:#a4acb8}
+
+.model-row{display:flex;align-items:center;gap:10px;padding:12px 20px;border-bottom:1px solid #353b45}
+.model-row label{font-size:12px;color:#b8c0cb}
+.model-row input,.model-row select{min-width:0;background:#20242a;color:#eef0f3;border:1px solid #414853;padding:8px 10px}
+.model-row input{width:210px}
+.model-row select{flex:1}
+.model-row button{white-space:nowrap}
+.notice{display:none;margin:12px auto;padding:10px 14px;max-width:900px;width:calc(100% - 24px);border:1px solid #8a6432;background:#362b1c;color:#f2d3a4;border-radius:8px;font-size:13px}
+#messages{flex:1;overflow:auto;padding:22px max(18px,calc((100% - 980px)/2));display:flex;flex-direction:column;gap:14px}
+.bubble{max-width:92%;border-radius:12px;padding:12px 14px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.bubble.user{align-self:flex-end;background:#173b5e;border:1px solid #2d5c85}
+.bubble.assistant{align-self:flex-start;background:#22272e;border:1px solid #3a414b}
+.bubble.system{align-self:center;background:transparent;color:#aab2bd;font-size:13px;text-align:center}
+.bubble pre,.tool-card pre,.tool-result pre{font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+.tool-card{width:min(900px,96%);align-self:flex-start;border:1px solid #815f35;background:#29241d;border-radius:10px;padding:13px}
+.tool-card h3{font-size:14px;margin:0 0 8px;color:#f3d4a6}
+.tool-card p{margin:0 0 8px;font-size:13px;color:#d0c4b3}
+.tool-card pre{max-height:240px;overflow:auto;background:#1c1a17;padding:10px;border-radius:7px;margin:8px 0}
+.actions{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
+.approve{background:#236444;border-color:#347958}
+.reject{background:#593b3a;border-color:#80514e}
+.tool-result{align-self:flex-start;max-width:90%;color:#aeb7c3;font-size:12px}
+.tool-result details{border-left:2px solid #596577;padding-left:9px}
+.tool-result pre{margin-top:6px;color:#c5cbd4;max-height:220px;overflow:auto}
+.composer{border-top:1px solid #353b45;background:#20242a;padding:12px 18px max(12px,env(safe-area-inset-bottom));}
+.compose-inner{max-width:980px;margin:auto}
+#attachments{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.attachment{font-size:12px;color:#bfccdc;background:#2a3039;border-radius:99px;padding:5px 9px}
+.composer-box{display:flex;align-items:flex-end;gap:9px}
+#prompt{flex:1;min-height:48px;max-height:180px;resize:vertical;background:#171a1f;color:#fff;border:1px solid #424a56;border-radius:9px;padding:12px}
+#send{background:#1769aa;border-color:#287fbe;min-width:78px}
+.footnote{max-width:980px;margin:7px auto 0;color:#9099a6;font-size:11px}
+@media(max-width:680px){.top{padding:11px 12px}.model-row{padding:10px 12px;flex-wrap:wrap}.model-row input{width:125px}.model-row label{display:none}.model-row select{flex-basis:100%;order:3}#messages{padding:14px 10px}.bubble{max-width:96%}.composer{padding-left:10px;padding-right:10px}}
+</style>
+</head>
+<body>
+<header class="top">
+  <div><h1>Home Assistant AI Agent</h1><div class="sub">Choose an OpenRouter model. The agent can inspect /config and asks before edits or commands.</div></div>
+  
+</header>
+<div class="model-row">
+  <label for="model-search">Find</label>
+  <input id="model-search" type="search" placeholder="Filter models" autocomplete="off">
+  <label for="model">Model</label>
+  <select id="model" aria-label="OpenRouter model"><option>Loading models…</option></select>
+  <button id="new-chat" type="button">New chat</button>
+</div>
+<div id="notice" class="notice" role="status"></div>
+<main id="messages" aria-live="polite">
+  <div class="bubble system">Pick a model and ask about your Home Assistant setup. File reads are limited to /config and uploads. Every file write and shell command waits for your approval.</div>
+</main>
+<div class="composer">
+  <div class="compose-inner">
+    <div id="attachments"></div>
+    <div class="composer-box">
+      <button id="upload" type="button" title="Attach a text, YAML, code, or log file">Attach</button>
+      <input id="file-input" type="file" multiple hidden>
+      <textarea id="prompt" placeholder="Ask about your Home Assistant setup…" rows="2"></textarea>
+      <button id="send" type="button">Send</button>
+    </div>
+    <div class="footnote">Prompts and files you ask the agent to read are sent to the selected provider through OpenRouter.</div>
+  </div>
+</div>
+<script>
+const baseUrl = new URL('./', location.href);
+const endpoint = (path) => new URL('api/agent/' + path, baseUrl).toString();
+const messagesEl = document.getElementById('messages');
+const modelEl = document.getElementById('model');
+const searchEl = document.getElementById('model-search');
+const promptEl = document.getElementById('prompt');
+const sendButton = document.getElementById('send');
+const newChatButton = document.getElementById('new-chat');
+const noticeEl = document.getElementById('notice');
+const fileInput = document.getElementById('file-input');
+const attachmentsEl = document.getElementById('attachments');
+let conversation = [];
+let uploadedPaths = [];
+let busy = false;
+
+function setNotice(message, visible = true) {
+    noticeEl.textContent = message;
+    noticeEl.style.display = visible ? 'block' : 'none';
+}
+function showMessage(role, text) {
+    const bubble = document.createElement('div');
+    bubble.className = 'bubble ' + role;
+    const pre = document.createElement('pre');
+    pre.textContent = String(text || '');
+    bubble.append(pre);
+    messagesEl.append(bubble);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+function showToolResult(name, result) {
+    const wrap = document.createElement('div');
+    wrap.className = 'tool-result';
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = name + (result && result.ok === false ? ' — error' : ' — complete');
+    const pre = document.createElement('pre');
+    pre.textContent = JSON.stringify(result, null, 2);
+    details.append(summary, pre);
+    wrap.append(details);
+    messagesEl.append(wrap);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+function setBusy(value) {
+    busy = value;
+    newChatButton.disabled = value;
+    sendButton.disabled = value;
+    promptEl.disabled = value;
+    modelEl.disabled = value;
+    document.getElementById('upload').disabled = value;
+    sendButton.textContent = value ? 'Working…' : 'Send';
+}
+async function postJson(url, body) {
+    const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || ('Request failed (' + response.status + ')'));
+    return data;
+}
+function approvalCard(name, args) {
+    return new Promise((resolve) => {
+        const card = document.createElement('section');
+        card.className = 'tool-card';
+        const heading = document.createElement('h3');
+        heading.textContent = 'Approval needed: ' + name;
+        const description = document.createElement('p');
+        description.textContent = name === 'write_file'
+            ? 'This will create or replace a file under /config.'
+            : 'This command will run in /config with the add-on permissions.';
+        const pre = document.createElement('pre');
+        pre.textContent = JSON.stringify(args, null, 2);
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+        const reject = document.createElement('button');
+        reject.className = 'reject';
+        reject.textContent = 'Decline';
+        const approve = document.createElement('button');
+        approve.className = 'approve';
+        approve.textContent = 'Approve once';
+        const finish = (allowed) => {
+            approve.disabled = true;
+            reject.disabled = true;
+            resolve(allowed);
+        };
+        approve.addEventListener('click', () => finish(true), { once: true });
+        reject.addEventListener('click', () => finish(false), { once: true });
+        actions.append(reject, approve);
+        card.append(heading, description, pre, actions);
+        messagesEl.append(card);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+    });
+}
+async function loadModels() {
+    try {
+        const statusResponse = await fetch(endpoint('status'));
+        const status = await statusResponse.json();
+        if (!status.configured) {
+            setNotice('OpenRouter is not configured yet. Add openrouter_api_key in the Home Assistant add-on Configuration tab, then restart the add-on.');
+            sendButton.disabled = true;
+            promptEl.disabled = true;
+            modelEl.disabled = true;
+            return;
+        }
+        const response = await fetch(endpoint('models'));
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || 'Could not load OpenRouter models');
+        const models = Array.isArray(data.models) ? data.models : [];
+        if (!models.length) throw new Error('OpenRouter returned no models with tool support');
+        modelEl.replaceChildren();
+        for (const model of models) {
+            const option = document.createElement('option');
+            option.value = model.id;
+            option.textContent = model.name + ' — ' + model.id;
+            option.dataset.search = (model.name + ' ' + model.id).toLowerCase();
+            modelEl.append(option);
+        }
+        const preferred = localStorage.getItem('ha-agent-model') || status.defaultModel;
+        if (preferred && models.some((model) => model.id === preferred)) modelEl.value = preferred;
+        modelEl.disabled = false;
+        searchEl.addEventListener('input', filterModels);
+    } catch (error) {
+        setNotice(error.message);
+        sendButton.disabled = true;
+    }
+}
+function filterModels() {
+    const needle = searchEl.value.trim().toLowerCase();
+    for (const option of modelEl.options) {
+        option.hidden = Boolean(needle && !option.dataset.search.includes(needle));
+    }
+    if (modelEl.selectedOptions.length && modelEl.selectedOptions[0].hidden) {
+        const next = Array.from(modelEl.options).find((option) => !option.hidden);
+        if (next) modelEl.value = next.value;
+    }
+}
+async function executeTool(call) {
+    const name = call.function && call.function.name;
+    let args;
+    try { args = JSON.parse(call.function.arguments || '{}'); }
+    catch { return { ok: false, error: 'The model returned invalid tool arguments' }; }
+    const needsApproval = name === 'write_file' || name === 'run_command';
+    let approved = false;
+    if (needsApproval) {
+        approved = await approvalCard(name, args);
+        if (!approved) return { ok: false, error: 'The user declined this action. Do not retry unless they ask.' };
+    }
+    try {
+        return await postJson(endpoint('tool'), {
+            name,
+            args,
+            approved,
+            approval_token: needsApproval ? call.approval_token : undefined
+        });
+    } catch (error) {
+        return { ok: false, error: error.message };
+    }
+}
+async function runAgent() {
+    for (let round = 0; round < 8; round++) {
+        const data = await postJson(endpoint('chat'), {
+            model: modelEl.value,
+            messages: conversation
+        });
+        const assistant = data.message;
+        conversation.push(assistant);
+        if (assistant.content) showMessage('assistant', assistant.content);
+        const calls = Array.isArray(assistant.tool_calls) ? assistant.tool_calls : [];
+        if (!calls.length) return;
+        for (const call of calls) {
+            const result = await executeTool(call);
+            conversation.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                content: JSON.stringify(result)
+            });
+            showToolResult(call.function?.name || 'tool', result);
+        }
+    }
+    showMessage('system', 'Stopped after eight tool rounds. Send a follow-up to continue.');
+}
+async function sendMessage() {
+    if (busy) return;
+    const prompt = promptEl.value.trim();
+    if (!prompt && !uploadedPaths.length) return;
+    const model = modelEl.value;
+    if (!model) return setNotice('Choose a model that supports tool calls.');
+    let content = prompt;
+    if (uploadedPaths.length) {
+        content += (content ? '\n\n' : '') + 'Uploaded files (use read_file to inspect supported text files):\n' +
+            uploadedPaths.map((file) => '- ' + file).join('\n');
+    }
+    uploadedPaths = [];
+    attachmentsEl.replaceChildren();
+    conversation.push({ role: 'user', content });
+    showMessage('user', content);
+    promptEl.value = '';
+    setNotice('', false);
+    setBusy(true);
+    try {
+        await runAgent();
+    } catch (error) {
+        showMessage('system', 'Request failed: ' + error.message);
+    } finally {
+        setBusy(false);
+        promptEl.focus();
+    }
+}
+async function uploadFiles(files) {
+    for (const file of files) {
+        const form = new FormData();
+        form.append('file', file);
+        const response = await fetch(new URL('upload', baseUrl), { method: 'POST', body: form });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.success) throw new Error(data.error || 'Upload failed for ' + file.name);
+        uploadedPaths.push(data.path);
+        const chip = document.createElement('span');
+        chip.className = 'attachment';
+        chip.textContent = file.name;
+        attachmentsEl.append(chip);
+    }
+}
+document.getElementById('upload').addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', async () => {
+    try { await uploadFiles(Array.from(fileInput.files || [])); }
+    catch (error) { setNotice(error.message); }
+    fileInput.value = '';
+});
+sendButton.addEventListener('click', sendMessage);
+promptEl.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        sendMessage();
+    }
+});
+modelEl.addEventListener('change', () => localStorage.setItem('ha-agent-model', modelEl.value));
+newChatButton.addEventListener('click', () => {
+    conversation = [];
+    uploadedPaths = [];
+    attachmentsEl.replaceChildren();
+    messagesEl.replaceChildren();
+    showMessage('system', 'New conversation. Choose a model and ask about your Home Assistant setup.');
+    promptEl.focus();
+});
+loadModels();
+</script>
+</body>
+</html>

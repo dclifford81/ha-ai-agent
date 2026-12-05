@@ -1,0 +1,36 @@
+---
+name: Home Assistant AI Agent
+version: "1.0.0"
+slug: ha_ai_agent
+description: An OpenRouter powered assistant for Home Assistant configuration
+init: false
+
+arch:
+  - amd64
+  - aarch64
+
+ingress: true
+ingress_port: 7680
+panel_icon: mdi:robot
+panel_title: Home Assistant AI Agent
+panel_admin: true
+
+options:
+  openrouter_api_key: ""
+  openrouter_base_url: "https://openrouter.ai/api"
+  openrouter_model: ""
+
+schema:
+  openrouter_api_key: password?
+  openrouter_base_url: str?
+  openrouter_model: str?
+
+map:
+  - config:rw
+
+hassio_api: true
+hassio_role: manager
+homeassistant_api: true
+startup: services
+backup_exclude:
+  - "*_ha_ai_agent/uploads"
