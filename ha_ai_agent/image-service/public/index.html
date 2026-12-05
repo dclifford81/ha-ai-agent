@@ -63,7 +63,7 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
 </head>
 <body>
 <header class="top">
-  <div><h1>Home Assistant AI Agent <span class="version-badge">v1.1.4</span></h1></div>
+  <div><h1>Home Assistant AI Agent <span class="version-badge">v1.1.6</span></h1></div>
   <div class="session-bar">
     <select id="session" aria-label="Chat"></select>
     <button id="new-session" type="button">New chat</button>
@@ -353,6 +353,10 @@ async function loadModels() {
 }
 function selectModel(id) {
     selectedModelId = id;
+    localStorage.setItem('ha-agent-model', id);
+    modelHintEl.textContent = 'Selected: ' + id;
+    updateSession();
+}
 
 function filterModels() {
     const freeChecked = document.getElementById('filter-free').checked;
@@ -367,8 +371,7 @@ function filterModels() {
     modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : '—';
 }
 
-    localStorage.setItem('ha-agent-model', id);
-    modelHintEl.textContent = 'Selected: ' + id;
+async function executeTool(call) {
     const freeChecked = document.getElementById('filter-free').checked;
     const paidChecked = document.getElementById('filter-paid').checked;
     let visibleCount = 0;
@@ -504,6 +507,7 @@ modelEl.addEventListener('change', () => {
     modelHintEl.textContent = 'Selected: ' + selectedModelId;
     updateSession();
 });
+
 sessionEl.addEventListener('change', () => switchSession(sessionEl.value));
 newSessionButton.addEventListener('click', newSession);
 deleteSessionButton.addEventListener('click', () => deleteSession(currentSessionId));
