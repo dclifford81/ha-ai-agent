@@ -103,6 +103,13 @@ const noticeEl = document.getElementById('notice');
 const fileInput = document.getElementById('file-input');
 const attachmentsEl = document.getElementById('attachments');
 
+function uuid() {
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+        const r = Math.random() * 16 | 0;
+        const v = c === 'x' ? r : (r & 0x3 | 0x8);
+        return v.toString(16);
+    });
+}
 const STORAGE_KEY = 'ha-agent-sessions';
 let sessions = {};
 let currentSessionId = null;
@@ -205,7 +212,7 @@ function loadSessions() {
         for (const id of Object.keys(sessions)) { currentSessionId = id; break; }
     }
     if (!currentSessionId) {
-        const id = crypto.randomUUID();
+        const id = uuid();
         sessions[id] = { id, title: 'New chat', updatedAt: Date.now(), messages: [], model: '' };
         currentSessionId = id;
     }
@@ -246,7 +253,7 @@ function switchSession(id) {
     promptEl.focus();
 }
 function newSession() {
-    const id = crypto.randomUUID();
+    const id = uuid();
     sessions[id] = { id, title: 'New chat', updatedAt: Date.now(), messages: [], model: '' };
     currentSessionId = id;
     saveSessions();
