@@ -10,30 +10,31 @@
 body{margin:0;height:100vh;display:flex;flex-direction:column}
 button,input,select,textarea{font:inherit}
 button,a,.model-row select,.model-row input{border-radius:8px}
-button{border:1px solid #3b414b;background:#252a32;color:#eef0f3;padding:9px 13px;cursor:pointer}
+button{border:1px solid #3b414b;background:#252a32;color:#eef0f3;padding:12px 16px;cursor:pointer;min-height:48px}
 button:hover{background:#303743}
 button:disabled{opacity:.5;cursor:default}
 button.delete{background:#592d2e;border-color:#804d4f;color:#ff8a8a}
 button.delete:hover{background:#6a3a3c}
 a{color:#c5dcff;text-decoration:none}
-.top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 20px;background:#20242a;border-bottom:1px solid #353b45}
-h1{font-size:17px;margin:0 0 3px;font-weight:650}
-.version-badge{font-size:11px;font-weight:500;background:#252a32;border:1px solid #414853;color:#a4acb8;border-radius:4px;padding:1px 6px;margin-left:8px;vertical-align:middle}
-.sub{font-size:12px;color:#a4acb8}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#20242a;border-bottom:1px solid #353b45;flex-wrap:wrap}
+.top-left{display:flex;align-items:center;gap:10px;flex:1;min-width:0}
+.top-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1{font-size:17px;margin:0;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.version-badge{font-size:11px;font-weight:500;background:#252a32;border:1px solid #414853;color:#a4acb8;border-radius:4px;padding:2px 6px;vertical-align:middle;flex-shrink:0}
 .session-bar{display:flex;align-items:center;gap:8px}
-.session-bar select{background:#20242a;color:#eef0f3;border:1px solid #414853;padding:7px 9px;min-width:170px}
-.model-row{display:flex;align-items:center;gap:10px;padding:12px 20px;border-bottom:1px solid #353b45}
-.model-row label{font-size:12px;color:#b8c0cb}
-.model-row input,.model-row select{min-width:0;background:#20242a;color:#eef0f3;border:1px solid #414853;padding:8px 10px}
-.model-row input{width:210px}
-.model-row select{flex:1}
-.filter-chip{display:inline-flex;align-items:center;gap:5px;font-size:11px;background:#252a32;border:1px solid #414853;border-radius:8px;padding:4px 9px;cursor:pointer;color:#b8c0cb;user-select:none}
+.session-bar select{background:#20242a;color:#eef0f3;border:1px solid #414853;padding:10px 12px;min-width:160px;border-radius:8px;min-height:48px}
+.model-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid #353b45}
+.filter-chips{display:flex;flex-wrap:wrap;gap:6px;flex:1 1 100%}
+.filter-chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;background:#252a32;border:1px solid #414853;border-radius:8px;padding:8px 12px;cursor:pointer;color:#b8c0cb;user-select:none;min-height:40px}
 .filter-chip:hover{border-color:#5a6ed2;color:#eef0f3}
-.filter-chip input{margin:0;width:11px;height:11px;accent-color:#1769aa}
+.filter-chip input{margin:0;width:16px;height:16px;accent-color:#1769aa}
 .filter-chip input:checked{color:#eef0f3}
-.model-row button{white-space:nowrap}
-.notice{display:none;margin:12px auto;padding:10px 14px;max-width:900px;width:calc(100% - 24px);border:1px solid #8a6432;background:#362b1c;color:#f2d3a4;border-radius:8px;font-size:13px}
-#messages{flex:1;overflow:auto;padding:22px max(18px,calc((100% - 980px)/2));display:flex;flex-direction:column;gap:14px}
+.model-select-wrapper{display:flex;align-items:center;gap:8px;flex:1 1 100%}
+.model-select-wrapper label{font-size:12px;color:#b8c0cb;white-space:nowrap;flex-shrink:0}
+.model-select-wrapper select{flex:1;background:#20242a;color:#eef0f3;border:1px solid #414853;padding:10px 12px;border-radius:8px;min-height:48px;min-width:0}
+#model-hint{font-size:11px;color:#9099a6;flex-shrink:0}
+.notice{display:none;margin:12px 16px;padding:10px 14px;border:1px solid #8a6432;background:#362b1c;color:#f2d3a4;border-radius:8px;font-size:13px}
+#messages{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:12px}
 .bubble{max-width:92%;border-radius:12px;padding:12px 14px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
 .bubble.user{align-self:flex-end;background:#173b5e;border:1px solid #2d5c85}
 .bubble.assistant{align-self:flex-start;background:#22272e;border:1px solid #3a414b}
@@ -49,33 +50,77 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
 .tool-result{align-self:flex-start;max-width:90%;color:#aeb7c3;font-size:12px}
 .tool-result details{border-left:2px solid #596577;padding-left:9px}
 .tool-result pre{margin-top:6px;color:#c5cbd4;max-height:220px;overflow:auto}
-.composer{border-top:1px solid #353b45;background:#20242a;padding:12px 18px max(12px,env(safe-area-inset-bottom));}
+.composer{border-top:1px solid #353b45;background:#20242a;padding:12px 16px max(12px,env(safe-area-inset-bottom))}
 .compose-inner{max-width:980px;margin:auto}
 #attachments{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
 .attachment{font-size:12px;color:#bfccdc;background:#2a3039;border-radius:99px;padding:5px 9px}
 .attachment.image{color:#c5dcff;border:1px solid #5a6ed2}
-.composer-box{display:flex;align-items:flex-end;gap:9px}
-#prompt{flex:1;min-height:48px;max-height:180px;resize:vertical;background:#171a1f;color:#fff;border:1px solid #424a56;border-radius:9px;padding:12px}
-#send{background:#1769aa;border-color:#287fbe;min-width:78px}
+.composer-box{display:flex;flex-direction:column;gap:8px}
+.composer-input-row{display:flex;align-items:flex-end;gap:8px}
+#prompt{flex:1;min-height:48px;max-height:180px;resize:vertical;background:#171a1f;color:#fff;border:1px solid #424a56;border-radius:9px;padding:12px;min-height:48px}
+.composer-actions{display:flex;gap:8px}
+#upload,#send{padding:12px 16px;border-radius:8px;min-height:48px;min-width:48px}
+#send{background:#1769aa;border-color:#287fbe;flex:1}
+#upload{background:#252a32;border-color:#414853;color:#eef0f3}
+#upload:hover{background:#303743}
 .footnote{max-width:980px;margin:7px auto 0;color:#9099a6;font-size:11px}
-@media(max-width:680px){.top{padding:11px 12px}.model-row{padding:10px 12px;flex-direction:column;gap:15px}.model-row .filter-chip{width:100%;margin:4px 0;padding:4px 8px}.model-row .filter-chip input{width:13px;height:13px;accent-color:#1769aa}.model-row select{width:100%}.model-row select option{max-width:160px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}}
+@media(max-width:480px){
+  .top{padding:10px 12px;gap:8px}
+  .top-left{gap:8px}
+  .top-right{width:100%;order:3;justify-content:space-between;margin-top:8px;padding-top:8px;border-top:1px solid #353b45}
+  h1{font-size:16px}
+  .version-badge{font-size:10px;padding:1px 5px}
+  .session-bar{width:100%;justify-content:space-between}
+  .session-bar select{flex:1;min-width:0}
+  .model-row{padding:10px 12px;gap:10px}
+  .filter-chips{gap:6px}
+  .filter-chip{font-size:11px;padding:6px 10px;min-height:36px}
+  .filter-chip input{width:14px;height:14px}
+  .model-select-wrapper label{display:none}
+  .model-select-wrapper select{font-size:13px}
+  #messages{padding:12px}
+  .composer{padding:10px 12px max(10px,env(safe-area-inset-bottom))}
+  .composer-input-row{gap:6px}
+  #prompt{padding:10px;font-size:16px}
+  .composer-actions{flex-direction:column}
+  #upload,#send{width:100%;justify-content:center}
+}
+@media(min-width:481px) and (max-width:680px){
+  .top{padding:11px 14px}
+  .top-right{width:auto;order:0;border-top:none;padding-top:0;margin-top:0}
+  .session-bar select{min-width:140px}
+  .model-row{padding:12px 14px}
+  .filter-chip{font-size:12px;padding:8px 12px}
+  .model-select-wrapper label{display:block}
+  #messages{padding:14px}
+  .composer{padding:12px 14px}
+  .composer-actions{flex-direction:row}
+  #upload,#send{width:auto;flex:0 0 auto}
+  #send{flex:1}
+}
 </style>
 </head>
 <body>
 <header class="top">
-  <div><h1>Home Assistant AI Agent <span class="version-badge">v1.1.6</span></h1></div>
-  <div class="session-bar">
-    <select id="session" aria-label="Chat"></select>
-    <button id="new-session" type="button">New chat</button>
-    <button id="delete-session" class="delete" type="button">Delete</button>
+  <div class="top-left"><h1>Home Assistant AI Agent <span class="version-badge">v1.1.7</span></h1></div>
+  <div class="top-right">
+    <div class="session-bar">
+      <select id="session" aria-label="Chat"></select>
+      <button id="new-session" type="button">New chat</button>
+      <button id="delete-session" class="delete" type="button">Delete</button>
+    </div>
   </div>
 </header>
 <div class="model-row">
-  <label class="filter-chip"><input type="checkbox" id="filter-free" checked> Free</label>
-  <label class="filter-chip"><input type="checkbox" id="filter-paid" checked> Paid</label>
-  <label for="model">Model</label>
-  <select id="model" aria-label="OpenRouter model"><option>Loading models…</option></select>
-  <span id="model-hint" style="font-size:11px;color:#9099a6"></span>
+  <div class="filter-chips">
+    <label class="filter-chip"><input type="checkbox" id="filter-free" checked> Free</label>
+    <label class="filter-chip"><input type="checkbox" id="filter-paid" checked> Paid</label>
+  </div>
+  <div class="model-select-wrapper">
+    <label for="model">Model</label>
+    <select id="model" aria-label="OpenRouter model"><option>Loading models…</option></select>
+    <span id="model-hint" style="font-size:11px;color:#9099a6"></span>
+  </div>
 </div>
 <div id="notice" class="notice" role="status"></div>
 <main id="messages" aria-live="polite">
@@ -85,10 +130,14 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
   <div class="compose-inner">
     <div id="attachments"></div>
     <div class="composer-box">
-      <button id="upload" type="button" title="Attach a text, YAML, code, or log file">Attach</button>
-      <input id="file-input" type="file" multiple hidden>
-      <textarea id="prompt" placeholder="Ask about your Home Assistant setup…" rows="2"></textarea>
-      <button id="send" type="button">Send</button>
+      <div class="composer-input-row">
+        <button id="upload" type="button" title="Attach a text, YAML, code, or log file">Attach</button>
+        <input id="file-input" type="file" multiple hidden>
+        <textarea id="prompt" placeholder="Ask about your Home Assistant setup…" rows="2"></textarea>
+      </div>
+      <div class="composer-actions">
+        <button id="send" type="button">Send</button>
+      </div>
     </div>
   </div>
 </div>
@@ -357,21 +406,7 @@ function selectModel(id) {
     modelHintEl.textContent = 'Selected: ' + id;
     updateSession();
 }
-
 function filterModels() {
-    const freeChecked = document.getElementById('filter-free').checked;
-    const paidChecked = document.getElementById('filter-paid').checked;
-    let visibleCount = 0;
-    for (const opt of modelEl.options) {
-        const typeMatch = (opt.dataset.type === 'free' && freeChecked) || (opt.dataset.type === 'paid' && paidChecked);
-        opt.style.display = typeMatch ? '' : 'none';
-        if (typeMatch) visibleCount++;
-    }
-    modelEl.disabled = visibleCount === 0;
-    modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : '—';
-}
-
-async function executeTool(call) {
     const freeChecked = document.getElementById('filter-free').checked;
     const paidChecked = document.getElementById('filter-paid').checked;
     let visibleCount = 0;
@@ -507,7 +542,6 @@ modelEl.addEventListener('change', () => {
     modelHintEl.textContent = 'Selected: ' + selectedModelId;
     updateSession();
 });
-
 sessionEl.addEventListener('change', () => switchSession(sessionEl.value));
 newSessionButton.addEventListener('click', newSession);
 deleteSessionButton.addEventListener('click', () => deleteSession(currentSessionId));
