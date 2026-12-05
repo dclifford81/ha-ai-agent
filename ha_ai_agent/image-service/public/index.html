@@ -65,10 +65,11 @@ h1{font-size:17px;margin:0 0 3px;font-weight:650}
   </div>
 </header>
 <div class="model-row">
+  <label for="model-filter">Find</label>
+  <input id="model-filter" type="search" placeholder="Type to filter (name or free)" autocomplete="off">
   <label for="model">Model</label>
-  <input id="model" type="text" list="model-list" aria-label="OpenRouter model" placeholder="Choose a model… (type to filter)" autocomplete="off">
-  <datalist id="model-list"></datalist>
-  <span id="model-hint" style="font-size:11px;color:#9099a6;margin-left:8px"></span>
+  <select id="model" aria-label="OpenRouter model"><option>Loading models…</option></select>
+  <span id="model-hint" style="font-size:11px;color:#9099a6"></span>
 </div>
 <div id="notice" class="notice" role="status"></div>
 <main id="messages" aria-live="polite">
@@ -91,6 +92,7 @@ const baseUrl = new URL('./', location.href);
 const endpoint = (path) => new URL('api/agent/' + path, baseUrl).toString();
 const messagesEl = document.getElementById('messages');
 const modelEl = document.getElementById('model');
+const filterInputEl = document.getElementById('model-filter');
 const modelHintEl = document.getElementById('model-hint');
 const sessionEl = document.getElementById('session');
 const promptEl = document.getElementById('prompt');
@@ -144,7 +146,7 @@ function setBusy(value) {
     document.getElementById('upload').disabled = value;
     sendButton.textContent = value ? 'Working…' : 'Send';
 }
-function postJson(url, body) {
+async function postJson(url, body) {
     const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -297,60 +299,48 @@ async function loadModels() {
         if (!response.ok) throw new Error(data.error || 'Could not load OpenRouter models');
         const models = Array.isArray(data.models) ? data.models : [];
         if (!models.length) throw new Error('OpenRouter returned no models with tool support');
-        const datalist = document.getElementById('model-list');
-        datalist.replaceChildren();
+        modelEl.replaceChildren();
         for (const model of models) {
             const totalPrice = (Number(model.promptPrice) || 0) + (Number(model.completionPrice) || 0);
             const isFree = totalPrice === 0;
             const typeTag = isFree ? 'free' : 'paid';
             const priceLabel = isFree ? 'free' : '$' + (Number(model.promptPrice) || 0).toFixed(4) + ' prompt / $' + (Number(model.completionPrice) || 0).toFixed(4) + ' completion';
-            const label = model.name + ' — ' + model.id + ' (' + typeTag + ')';
             const option = document.createElement('option');
             option.value = model.id;
-            option.label = label;
-            option.textContent = label;
+            option.textContent = model.name + ' — ' + model.id + ' (' + typeTag + ')';
             option.dataset.search = (model.name + ' ' + model.id + ' ' + typeTag + ' ' + priceLabel).toLowerCase();
-            datalist.append(option);
+            modelEl.append(option);
         }
         const preferred = localStorage.getItem('ha-agent-model') || status.defaultModel;
         selectedModelId = null;
-        const preferredOpt = models.find((model) => model.id === preferred);
-        if (preferredOpt) {
-            modelEl.value = preferredOpt.name + ' — ' + preferredOpt.id + ' (' + (preferredOpt.completionPrice == null ? '' : '') + ')';
-            selectedModelId = preferredOpt.id;
+        if (preferred && models.some((model) => model.id === preferred)) {
+            modelEl.value = preferred;
+            selectedModelId = preferred;
         }
         const sess = sessions[currentSessionId];
         if (sess && sess.model && models.some((model) => model.id === sess.model)) {
+            modelEl.value = sess.model;
             selectedModelId = sess.model;
-            const m = models.find((model) => model.id === sess.model);
-            modelEl.value = m.name + ' — ' + m.id + ' (' + ((Number(m.promptPrice)||0)+(Number(m.completionPrice)||0)===0 ? 'free' : 'paid') + ')';
         }
         modelEl.disabled = false;
-        modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : 'Type to filter';
-        modelEl.addEventListener('input', onModelInput);
-        modelEl.addEventListener('change', onModelChange);
+        modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : 'Type above to filter';
+        filterInputEl.addEventListener('input', filterModels);
     } catch (error) {
         setNotice(error.message);
         sendButton.disabled = true;
     }
 }
-function resolveModelId(text) {
-    if (!text) return null;
-    const datalist = document.getElementById('model-list');
-    for (const option of datalist.options) {
-        if (option.value === text) return option.value;
-        if (String(option.label || '').toLowerCase() === text.toLowerCase()) return option.value;
-        if (String(option.value).toLowerCase() === text.toLowerCase()) return option.value;
+function filterModels() {
+    const needle = (filterInputEl.value || '').trim().toLowerCase();
+    for (const option of modelEl.options) {
+        option.hidden = Boolean(needle && !option.dataset.search.includes(needle));
     }
-    return null;
-}
-function onModelInput() {
-    modelHintEl.textContent = '';
-    selectedModelId = null;
-}
-function onModelChange() {
-    selectedModelId = resolveModelId(modelEl.value.trim());
-    modelHintEl.textContent = selectedModelId ? 'Selected: ' + selectedModelId : (modelEl.value.trim() ? 'No matching model' : 'Type to filter');
+    const visible = Array.from(modelEl.options).filter((option) => !option.hidden);
+    if (visible.length && (!modelEl.value || modelEl.selectedOptions[0]?.hidden)) {
+        modelEl.value = visible[0].value;
+        selectedModelId = visible[0].value;
+        modelHintEl.textContent = 'Selected: ' + selectedModelId;
+    }
 }
 async function executeTool(call) {
     const name = call.function && call.function.name;
@@ -454,10 +444,23 @@ promptEl.addEventListener('keydown', (event) => {
     }
 });
 modelEl.addEventListener('change', () => {
-    onModelChange();
+    selectedModelId = modelEl.value || null;
     if (selectedModelId) {
         localStorage.setItem('ha-agent-model', selectedModelId);
+        modelHintEl.textContent = 'Selected: ' + selectedModelId;
         updateSession();
+    }
+});
+filterInputEl.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && filterInputEl.value.trim()) {
+        event.preventDefault();
+        modelEl.focus();
+        modelEl.size = 1;
+        modelEl.showPicker?.();
+    }
+    if (event.key === 'Escape') {
+        filterInputEl.value = '';
+        filterModels();
     }
 });
 sessionEl.addEventListener('change', () => switchSession(sessionEl.value));
