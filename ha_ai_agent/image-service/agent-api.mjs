@@ -171,9 +171,12 @@ async function mcpInitialize(url) {
     const init = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'ha-ai-agent', version: '1.0.0' } } };
     const r = await mcpFetch(url, null, init);
     if (!r.ok || !r.json || r.json.error) throw new Error('MCP initialize failed for ' + url + ': ' + (r.text || r.status || (r.json && r.json.error.message)));
-    const sessionId = r.sessionId;
-    if (!sessionId) throw new Error('MCP server did not return a session id: ' + url);
-    await mcpFetch(url, sessionId, { jsonrpc: '2.0', method: 'initialized', params: {} }).catch(() => {});
+    // Mcp-Session-Id is optional in the MCP spec. A stateless server (ha-mcp included)
+    // omits it, and demanding one here used to disable every MCP tool silently.
+    const sessionId = r.sessionId || null;
+    if (sessionId) {
+        await mcpFetch(url, sessionId, { jsonrpc: '2.0', method: 'initialized', params: {} }).catch(() => {});
+    }
     const list = await mcpFetch(url, sessionId, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
     const tools = list.json && list.json.result && Array.isArray(list.json.result.tools) ? list.json.result.tools : [];
     mcpSessions.set(url, { sessionId, tools, loaded: true });
@@ -188,7 +191,7 @@ async function mcpGetTools(url) {
 
 async function mcpCall(url, name, args) {
     const sess = mcpSessions.get(url);
-    if (!sess || !sess.sessionId) throw new Error('MCP session not ready for ' + url);
+    if (!sess || !sess.loaded) throw new Error('MCP session not ready for ' + url);
     const r = await mcpFetch(url, sess.sessionId, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args || {} } });
     if (!r.ok || !r.json) throw new Error('MCP tool call failed: ' + (r.text || r.status));
     if (r.json.error) throw new Error('MCP error: ' + (r.json.error.message || JSON.stringify(r.json.error)));
