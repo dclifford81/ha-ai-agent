@@ -318,6 +318,19 @@ button.delete:hover{background:var(--danger-hover)}
   background:transparent;color:var(--text-3);
   font-size:12.5px;text-align:center;line-height:1.5;
 }
+/* Sits in the bubble's own corner rather than floating over the text, so a short message
+   never ends up with a button on top of it. */
+.copy-btn{
+  display:block;margin:8px 0 0 auto;
+  font-size:11px;font-weight:600;letter-spacing:.01em;
+  padding:2px 9px;border-radius:6px;
+  background:var(--surface-3);border:1px solid var(--border-2);
+  color:var(--text-3);cursor:pointer;
+  opacity:0;transition:opacity .15s ease,color .15s ease,border-color .15s ease;
+}
+.bubble:hover .copy-btn,.copy-btn:focus-visible{opacity:1}
+@media (hover:none){.copy-btn{opacity:.7}}
+.copy-btn.copied{color:var(--ok-fg);border-color:var(--ok-bd);opacity:1}
 .bubble pre,.tool-card pre,.tool-result pre{
   font:13px/1.6 var(--mono);
   white-space:pre-wrap;overflow-wrap:anywhere;margin:0;
@@ -519,7 +532,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.26</span>
+      <span class="version-badge">v1.1.27</span>
     </span>
   </div>
   <div class="session-bar">
@@ -627,15 +640,54 @@ function hideAutoApproveBar() {
     const intro = document.getElementById('intro');
     if (intro) intro.remove();
 }
+// navigator.clipboard needs a secure context, and Home Assistant ingress is usually plain
+// http on a LAN address, so fall back to the older selection-based copy.
+function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise((resolve, reject) => {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.setAttribute('readonly', '');
+        area.style.position = 'fixed';
+        area.style.top = '-1000px';
+        document.body.append(area);
+        area.select();
+        let ok = false;
+        try { ok = document.execCommand('copy'); } catch { ok = false; }
+        area.remove();
+        if (ok) resolve();
+        else reject(new Error('Copy failed'));
+    });
+}
+function copyButton(text) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'copy-btn';
+    button.textContent = 'Copy';
+    button.setAttribute('aria-label', 'Copy this message');
+    button.addEventListener('click', async () => {
+        try {
+            await copyText(text);
+            button.textContent = 'Copied';
+            button.classList.add('copied');
+        } catch {
+            button.textContent = 'Failed';
+        }
+        setTimeout(() => { button.textContent = 'Copy'; button.classList.remove('copied'); }, 1500);
+    });
+    return button;
+}
 function showMessage(role, text) {
     // Seeing your own message means the chat has started, so the auto-approve warning has
     // done its job and gets out of the way.
     if (role === 'user') hideAutoApproveBar();
+    const body = String(text || '');
     const bubble = document.createElement('div');
     bubble.className = 'bubble ' + role;
     const pre = document.createElement('pre');
-    pre.textContent = String(text || '');
+    pre.textContent = body;
     bubble.append(pre);
+    if ((role === 'user' || role === 'assistant') && body.trim()) bubble.append(copyButton(body));
     messagesEl.append(bubble);
     messagesEl.scrollTop = messagesEl.scrollHeight;
 }
@@ -742,7 +794,7 @@ function approvalCard(name, args) {
         messagesEl.scrollTop = messagesEl.scrollHeight;
     });
 }
-function loadSessions() {
+async function loadSessions() {
     try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (raw) {
@@ -751,6 +803,25 @@ function loadSessions() {
             currentSessionId = parsed.current;
         }
     } catch { sessions = {}; currentSessionId = null; }
+
+    // The server copy is the shared one; localStorage is only a cache for when it cannot be
+    // reached. Chats that exist locally but not on the server predate server storage, so
+    // they get pushed up rather than dropped.
+    let remote = null;
+    try {
+        const response = await fetch(endpoint('sessions'));
+        const data = await response.json().catch(() => ({}));
+        if (response.ok && data && data.sessions && typeof data.sessions === 'object') remote = data.sessions;
+    } catch { /* unreachable: fall back to the cache */ }
+
+    if (remote) {
+        const local = sessions;
+        sessions = { ...local, ...remote };
+        for (const [id, stored] of Object.entries(local)) {
+            if (!remote[id] && !stored.draft) putSession(stored);
+        }
+    }
+
     if (!currentSessionId || !sessions[currentSessionId]) {
         currentSessionId = null;
         for (const id of Object.keys(sessions)) { currentSessionId = id; break; }
@@ -781,6 +852,30 @@ function saveSessions() {
         const current = persistable[currentSessionId] ? currentSessionId : (Object.keys(persistable)[0] || null);
         localStorage.setItem(STORAGE_KEY, JSON.stringify({ sessions: persistable, current }));
     } catch { }
+    syncSession(sessions[currentSessionId]);
+}
+let syncTimer = null;
+let pendingSync = null;
+// A turn saves the session on every step; the server only needs the last one, so coalesce.
+function syncSession(sess) {
+    if (!sess || sess.draft) return;
+    pendingSync = sess;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => {
+        const target = pendingSync;
+        pendingSync = null;
+        if (target) putSession(target);
+    }, 500);
+}
+function putSession(sess) {
+    return fetch(endpoint('sessions/' + encodeURIComponent(sess.id)), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session: sess })
+    }).catch(() => { /* the local cache still has it */ });
+}
+function deleteSessionRemote(id) {
+    return fetch(endpoint('sessions/' + encodeURIComponent(id)), { method: 'DELETE' }).catch(() => { });
 }
 function renderSessionSelect() {
     sessionEl.replaceChildren();
@@ -838,6 +933,7 @@ function newSession() {
 }
 function deleteSession(id) {
     delete sessions[id];
+    deleteSessionRemote(id);
     const remaining = Object.keys(sessions);
     if (!remaining.length) {
         // Deleting the last chat leaves a fresh one ready rather than refusing.
@@ -1271,8 +1367,12 @@ newSessionButton.addEventListener('click', newSession);
 deleteSessionButton.addEventListener('click', () => deleteSession(currentSessionId));
 document.getElementById('filter-free').addEventListener('change', filterModels);
 document.getElementById('filter-paid').addEventListener('change', filterModels);
-loadSessions();
-loadModels();
+// The model list loads after the sessions, because restoring a chat resolves its stored
+// model against that list.
+(async () => {
+    await loadSessions();
+    await loadModels();
+})();
 </script>
 </body>
 </html>

@@ -442,6 +442,65 @@ function loadFacts() {
     }
 }
 
+// ---------- saved conversations ----------
+// Conversations live on the add-on's persistent volume rather than inside one browser, so
+// the same chat is available on every device. They are filed per Home Assistant user, which
+// ingress identifies on each request, so two people in a house stay separate.
+const SESSIONS_DIR = process.env.SESSIONS_DIR || '/data/sessions';
+const MAX_SESSIONS = 200;
+const MAX_SESSION_BYTES = 4 * 1024 * 1024;
+
+function sessionUser(req) {
+    const raw = String(req.headers['x-remote-user-id'] || req.headers['x-remote-user-name'] || '').trim();
+    return raw.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || 'default';
+}
+
+function sessionsFile(user) {
+    return path.join(SESSIONS_DIR, user + '.json');
+}
+
+function readUserSessions(user) {
+    try {
+        const parsed = JSON.parse(fs.readFileSync(sessionsFile(user), 'utf8'));
+        return parsed && parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {};
+    } catch {
+        return {};
+    }
+}
+
+function writeUserSessions(user, list) {
+    const ids = Object.keys(list);
+    // Keep the most recent, so a runaway chat cannot grow the file without limit.
+    if (ids.length > MAX_SESSIONS) {
+        ids.sort((a, b) => (list[b].updatedAt || 0) - (list[a].updatedAt || 0));
+        for (const id of ids.slice(MAX_SESSIONS)) delete list[id];
+    }
+    const body = JSON.stringify({ sessions: list });
+    if (Buffer.byteLength(body, 'utf8') > MAX_SESSION_BYTES) {
+        throw new Error('Saved conversations have grown past the ' + Math.round(MAX_SESSION_BYTES / 1024 / 1024) + ' MB limit');
+    }
+    fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+    fs.writeFileSync(sessionsFile(user), body, 'utf8');
+}
+
+// Never trust the shape of what arrives from the browser.
+function cleanSession(value) {
+    if (!value || typeof value !== 'object') return null;
+    const id = String(value.id || '').slice(0, 100);
+    if (!id) return null;
+    const messages = (Array.isArray(value.messages) ? value.messages.slice(-400) : []).map((message) => ({
+        role: message && message.role === 'assistant' ? 'assistant' : 'user',
+        content: String((message && message.content) || '').slice(0, 100000)
+    }));
+    return {
+        id,
+        title: String(value.title || 'New chat').slice(0, 120),
+        updatedAt: Number(value.updatedAt) || Date.now(),
+        model: String(value.model || '').slice(0, 200),
+        messages
+    };
+}
+
 function mcpServerName(index, toolName) {
     return `mcp_${index}_${String(toolName).replace(/[^A-Za-z0-9_-]/g, '_')}`;
 }
@@ -939,6 +998,11 @@ function register(app) {
             facts: {
                 file: FACTS_FILE,
                 count: loadFacts().split('\n').filter((line) => line.trim().startsWith('- ')).length
+            },
+            sessions: {
+                dir: SESSIONS_DIR,
+                user: sessionUser(req),
+                saved: Object.keys(readUserSessions(sessionUser(req))).length
             }
         });
     });
@@ -1029,6 +1093,41 @@ function register(app) {
             res.json({ summary: String(result.payload.choices?.[0]?.message?.content || '').trim() });
         } catch (error) {
             res.status(502).json({ error: error.name === 'TimeoutError' ? 'OpenRouter request timed out' : error.message });
+        }
+    });
+
+    app.get('/api/agent/sessions', (req, res) => {
+        const user = sessionUser(req);
+        try {
+            res.json({ user, sessions: readUserSessions(user) });
+        } catch (error) {
+            res.status(500).json({ error: error.message });
+        }
+    });
+
+    app.put('/api/agent/sessions/:id', (req, res) => {
+        const user = sessionUser(req);
+        const session = cleanSession(req.body?.session);
+        if (!session || session.id !== req.params.id) return res.status(400).json({ error: 'Invalid session' });
+        try {
+            const list = readUserSessions(user);
+            list[session.id] = session;
+            writeUserSessions(user, list);
+            res.json({ ok: true, id: session.id });
+        } catch (error) {
+            res.status(507).json({ error: error.message });
+        }
+    });
+
+    app.delete('/api/agent/sessions/:id', (req, res) => {
+        const user = sessionUser(req);
+        try {
+            const list = readUserSessions(user);
+            delete list[req.params.id];
+            writeUserSessions(user, list);
+            res.json({ ok: true });
+        } catch (error) {
+            res.status(507).json({ error: error.message });
         }
     });
 

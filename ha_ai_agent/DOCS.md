@@ -211,6 +211,38 @@ A conversation that grows too long degrades, and the server rejects one longer t
 
 The cut always lands on one of your messages, so no tool result is ever left orphaned. If the summarising call fails, the turn carries on uncompacted rather than erroring.
 
+## Saved conversations
+
+Conversations are stored on the add-on's persistent volume, not inside one browser, so the same chats appear on every device you use.
+
+They are filed per Home Assistant user - ingress identifies the signed-in user on each request - so two people in a house keep separate histories. The files live in `/data/sessions/<user>.json`.
+
+| | |
+| --- | --- |
+| Stored on the server | The chats themselves |
+| Stored in the browser | Only which chat is open, and the model choice |
+| Offline | The browser keeps a cache, used if the server cannot be reached |
+
+Which chat is open stays per device on purpose: opening your laptop should not move your phone off the chat it is in.
+
+Chats that already existed in a browser before this feature are pushed up to the server the first time that browser loads, so nothing is lost in the move.
+
+Limits: 200 conversations per user, 4 MB per user, and 400 messages per conversation. Past the cap the oldest conversations are dropped. A conversation is written about half a second after it changes, so a chat in progress is not lost if the browser closes.
+
+Check it at `/api/agent/status`:
+
+```json
+"sessions": { "dir": "/data/sessions", "user": "default", "saved": 3 }
+```
+
+`user` shows which file your chats are being filed under. If it reads `default` while you are signed in to Home Assistant, ingress is not passing a user through, and everyone shares one file.
+
+## Copying a message
+
+Every message you send and every reply has a small **Copy** button in its bottom-right corner. It appears on hover on a desktop, and is permanently faint on a touch screen. It briefly reads *Copied*.
+
+Home Assistant ingress usually serves this app over plain HTTP on a LAN address, where the browser's clipboard API is unavailable, so the button falls back to the older selection-based copy. That works over plain HTTP; if a browser refuses it the button reads *Failed* instead of silently doing nothing.
+
 ## Prompt queueing
 
 While the agent is replying, the message box stays open. Anything you send then is queued instead of being dropped, listed above the composer, and sent automatically one at a time in order once the current reply finishes. Each queued prompt has an x to remove it before it runs. The queue lives in the page, so a reload clears it, and the agent stops draining it if a request fails so the rest are not lost to a broken model.
