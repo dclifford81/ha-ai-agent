@@ -459,28 +459,48 @@ function sessionsFile(user) {
     return path.join(SESSIONS_DIR, user + '.json');
 }
 
-function readUserSessions(user) {
+// One file per user holds everything that should follow them between devices.
+function readUserFile(user) {
     try {
         const parsed = JSON.parse(fs.readFileSync(sessionsFile(user), 'utf8'));
-        return parsed && parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {};
+        if (!parsed || typeof parsed !== 'object') return { sessions: {}, settings: {} };
+        return {
+            sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
+            settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}
+        };
     } catch {
-        return {};
+        return { sessions: {}, settings: {} };
     }
 }
 
-function writeUserSessions(user, list) {
-    const ids = Object.keys(list);
+function writeUserFile(user, data) {
+    const sessions = data.sessions || {};
+    const ids = Object.keys(sessions);
     // Keep the most recent, so a runaway chat cannot grow the file without limit.
     if (ids.length > MAX_SESSIONS) {
-        ids.sort((a, b) => (list[b].updatedAt || 0) - (list[a].updatedAt || 0));
-        for (const id of ids.slice(MAX_SESSIONS)) delete list[id];
+        ids.sort((a, b) => (sessions[b].updatedAt || 0) - (sessions[a].updatedAt || 0));
+        for (const id of ids.slice(MAX_SESSIONS)) delete sessions[id];
     }
-    const body = JSON.stringify({ sessions: list });
+    const body = JSON.stringify({ sessions, settings: data.settings || {} });
     if (Buffer.byteLength(body, 'utf8') > MAX_SESSION_BYTES) {
         throw new Error('Saved conversations have grown past the ' + Math.round(MAX_SESSION_BYTES / 1024 / 1024) + ' MB limit');
     }
     fs.mkdirSync(SESSIONS_DIR, { recursive: true });
     fs.writeFileSync(sessionsFile(user), body, 'utf8');
+}
+
+function readUserSessions(user) {
+    return readUserFile(user).sessions;
+}
+
+function writeUserSessions(user, list) {
+    writeUserFile(user, { sessions: list, settings: readUserFile(user).settings });
+}
+
+// The model is the one setting that should follow the user between devices.
+function cleanSettings(value) {
+    const model = String((value && value.model) || '').slice(0, 200);
+    return /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}$/.test(model) ? { model } : {};
 }
 
 // Never trust the shape of what arrives from the browser.
@@ -1099,10 +1119,68 @@ function register(app) {
     app.get('/api/agent/sessions', (req, res) => {
         const user = sessionUser(req);
         try {
-            res.json({ user, sessions: readUserSessions(user) });
+            const data = readUserFile(user);
+            res.json({ user, sessions: data.sessions, settings: data.settings });
         } catch (error) {
             res.status(500).json({ error: error.message });
         }
+    });
+
+    app.put('/api/agent/settings', (req, res) => {
+        const user = sessionUser(req);
+        try {
+            const data = readUserFile(user);
+            writeUserFile(user, { sessions: data.sessions, settings: cleanSettings(req.body) });
+            res.json({ ok: true, settings: cleanSettings(req.body) });
+        } catch (error) {
+            res.status(507).json({ error: error.message });
+        }
+    });
+
+    // What is left in the OpenRouter account. /credits needs a management key; a plain
+    // inference key can still read its own usage from /auth/key, so try both and report
+    // which one answered.
+    app.get('/api/agent/credits', async (req, res) => {
+        if (!API_KEY) return res.status(503).json({ error: 'Set openrouter_api_key in the add-on Configuration tab' });
+        const result = { credits: null, key: null, note: '' };
+        try {
+            const response = await fetch(API_ROOT + '/credits', {
+                headers: { Authorization: 'Bearer ' + API_KEY },
+                signal: AbortSignal.timeout(15000)
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (response.ok && payload.data) {
+                const total = Number(payload.data.total_credits);
+                const used = Number(payload.data.total_usage);
+                result.credits = {
+                    total,
+                    used,
+                    remaining: Number.isFinite(total) && Number.isFinite(used) ? Math.round((total - used) * 1e6) / 1e6 : null
+                };
+            } else {
+                result.note = payload.error?.message || ('credits lookup returned ' + response.status);
+            }
+        } catch (error) {
+            result.note = error.message;
+        }
+        if (!result.credits) {
+            try {
+                const response = await fetch(API_ROOT + '/auth/key', {
+                    headers: { Authorization: 'Bearer ' + API_KEY },
+                    signal: AbortSignal.timeout(15000)
+                });
+                const payload = await response.json().catch(() => ({}));
+                if (response.ok && payload.data) {
+                    result.key = {
+                        label: String(payload.data.label || ''),
+                        usage: Number(payload.data.usage) || 0,
+                        limit: payload.data.limit === null || payload.data.limit === undefined ? null : Number(payload.data.limit),
+                        freeTier: Boolean(payload.data.is_free_tier)
+                    };
+                }
+            } catch { /* the credits note above is the more useful error */ }
+        }
+        res.json(result);
     });
 
     app.put('/api/agent/sessions/:id', (req, res) => {

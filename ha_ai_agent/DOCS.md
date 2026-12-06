@@ -219,11 +219,11 @@ They are filed per Home Assistant user - ingress identifies the signed-in user o
 
 | | |
 | --- | --- |
-| Stored on the server | The chats themselves |
-| Stored in the browser | Only which chat is open, and the model choice |
+| Stored on the server | The chats, and your model choice |
+| Stored in the browser | Only which chat is open |
 | Offline | The browser keeps a cache, used if the server cannot be reached |
 
-Which chat is open stays per device on purpose: opening your laptop should not move your phone off the chat it is in.
+Which chat is open stays per device on purpose: opening your laptop should not move your phone off the chat it is in. The model follows you, so every device is on the same one.
 
 Chats that already existed in a browser before this feature are pushed up to the server the first time that browser loads, so nothing is lost in the move.
 
@@ -242,6 +242,25 @@ Check it at `/api/agent/status`:
 Every message you send and every reply has a small **Copy** button in its bottom-right corner. It appears on hover on a desktop, and is permanently faint on a touch screen. It briefly reads *Copied*.
 
 Home Assistant ingress usually serves this app over plain HTTP on a LAN address, where the browser's clipboard API is unavailable, so the button falls back to the older selection-based copy. That works over plain HTTP; if a browser refuses it the button reads *Failed* instead of silently doing nothing.
+
+## Credit balance
+
+Under the message box Hestia shows what is left in your OpenRouter account, refreshed when a reply finishes.
+
+OpenRouter splits this across two endpoints, and which one answers depends on your key:
+
+- `/credits` returns the account-wide total purchased and used - but **only a management key** can read it. A normal key gets `403 Only management keys can perform this operation`.
+- `/auth/key` works with the key you already have, and reports what **that key** has spent, plus its limit if one is set.
+
+Hestia tries `/credits` first and falls back automatically, so you get the best answer your key allows:
+
+```
+OpenRouter: $4.87 left of $10.00
+OpenRouter: $2.31 used on this key
+OpenRouter: $2.31 used on this key of $5.00
+```
+
+Under a dollar it turns amber. If neither endpoint answers, the line is hidden rather than showing a misleading zero. To see the true account balance, create a management key in OpenRouter and use it as `openrouter_api_key` - but note a management key can create and delete keys, so only do that if you are comfortable with it sitting on the Home Assistant box.
 
 ## Prompt queueing
 

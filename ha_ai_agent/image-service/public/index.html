@@ -428,6 +428,12 @@ button.delete:hover{background:var(--danger-hover)}
   padding:14px max(20px,calc((100% - 860px)/2)) calc(14px + env(safe-area-inset-bottom,0px));
 }
 .compose-inner{max-width:860px;margin:0 auto}
+.credits{
+  margin-top:7px;text-align:right;
+  font-size:11px;color:var(--text-3);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.credits.low{color:var(--warn-fg);font-weight:650}
 #attachments{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:9px}
 #attachments:empty{display:none}
 .attachment{
@@ -532,7 +538,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.27</span>
+      <span class="version-badge">v1.1.28</span>
     </span>
   </div>
   <div class="session-bar">
@@ -581,6 +587,7 @@ button.delete:hover{background:var(--danger-hover)}
       <textarea id="prompt" placeholder="Ask about Home Assistant…" rows="1"></textarea>
       <button id="send" type="button">Send</button>
     </div>
+    <div id="credits" class="credits" hidden></div>
   </div>
 </div>
 
@@ -811,7 +818,10 @@ async function loadSessions() {
     try {
         const response = await fetch(endpoint('sessions'));
         const data = await response.json().catch(() => ({}));
-        if (response.ok && data && data.sessions && typeof data.sessions === 'object') remote = data.sessions;
+        if (response.ok && data && data.sessions && typeof data.sessions === 'object') {
+            remote = data.sessions;
+            if (data.settings && typeof data.settings === 'object') remoteSettings = data.settings;
+        }
     } catch { /* unreachable: fall back to the cache */ }
 
     if (remote) {
@@ -854,6 +864,7 @@ function saveSessions() {
     } catch { }
     syncSession(sessions[currentSessionId]);
 }
+let remoteSettings = {};
 let syncTimer = null;
 let pendingSync = null;
 // A turn saves the session on every step; the server only needs the last one, so coalesce.
@@ -876,6 +887,15 @@ function putSession(sess) {
 }
 function deleteSessionRemote(id) {
     return fetch(endpoint('sessions/' + encodeURIComponent(id)), { method: 'DELETE' }).catch(() => { });
+}
+// The model choice follows the user between devices, the same as the conversations do.
+function rememberModel(id) {
+    try { localStorage.setItem('ha-agent-model', id || ''); } catch { }
+    fetch(endpoint('settings'), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: id || '' })
+    }).catch(() => { });
 }
 function renderSessionSelect() {
     sessionEl.replaceChildren();
@@ -1027,14 +1047,18 @@ async function loadModels() {
             modelEl.append(option);
         }
         const sess = sessions[currentSessionId];
-        const remembered = sess && sess.model && models.some((m) => m.id === sess.model)
-            ? sess.model
-            : defaultModelId();
+        // This chat's own model first, then the choice saved against the user, then whatever
+        // this browser last used.
+        let localChoice = '';
+        try { localChoice = localStorage.getItem('ha-agent-model') || ''; } catch { }
+        const wanted = (sess && sess.model) || remoteSettings.model || localChoice;
+        const remembered = wanted && models.some((m) => m.id === wanted) ? wanted : defaultModelId();
         revealFilterFor(remembered);
         applyModel(remembered);
         // Restore the last chat now the model list is known, so the conversation the
         // dropdown is showing is actually on screen.
         renderConversation();
+        refreshCredits();
     } catch (error) {
         setNotice(error.message);
         sendButton.disabled = true;
@@ -1042,7 +1066,7 @@ async function loadModels() {
 }
 function selectModel(id) {
     selectedModelId = id;
-    localStorage.setItem('ha-agent-model', id);
+    rememberModel(id);
     updateSession();
 }
 function filterModels() {
@@ -1269,6 +1293,35 @@ function renderQueue() {
     });
 }
 
+// What is left in the OpenRouter account, shown under the composer.
+function setCredits(text, low = false) {
+    const el = document.getElementById('credits');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('low', Boolean(low));
+    el.hidden = !text;
+}
+function money(value) {
+    return '$' + (Number(value) || 0).toFixed(2);
+}
+async function refreshCredits() {
+    try {
+        const response = await fetch(endpoint('credits'));
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) return setCredits('');
+        if (data.credits && data.credits.remaining !== null && data.credits.remaining !== undefined) {
+            const left = Number(data.credits.remaining);
+            return setCredits('OpenRouter: ' + money(left) + ' left of ' + money(data.credits.total), left < 1);
+        }
+        if (data.key) {
+            const limit = data.key.limit === null || data.key.limit === undefined ? '' : ' of ' + money(data.key.limit);
+            return setCredits('OpenRouter: ' + money(data.key.usage) + ' used on this key' + limit, false);
+        }
+        setCredits('');
+    } catch {
+        setCredits('');
+    }
+}
 async function pumpQueue() {
     if (pumping) return;
     pumping = true;
@@ -1282,6 +1335,7 @@ async function pumpQueue() {
     } finally {
         pumping = false;
         renderQueue();
+        refreshCredits();
     }
 }
 
@@ -1297,7 +1351,7 @@ async function runTurn(prompt) {
             if (visionModels.length) {
                 const vm = visionModels[0];
                 selectModel(vm.id, vm.name + ' — ' + vm.id + ' (' + ((Number(vm.promptPrice)||0)+(Number(vm.completionPrice)||0)===0 ? 'free' : 'paid') + (vm.supportsImage ? ' 👁' : '') + ')');
-                localStorage.setItem('ha-agent-model', selectedModelId);
+                rememberModel(selectedModelId);
                 setNotice('Image attached — switched to vision-capable model ' + selectedModelId, true);
             } else {
                 setNotice('Image attached but no vision-capable model available. Choose a model that supports image input.');
@@ -1359,7 +1413,7 @@ promptEl.addEventListener('keydown', (event) => {
 });
 modelEl.addEventListener('change', () => {
     selectedModelId = modelEl.value || null;
-    localStorage.setItem('ha-agent-model', selectedModelId);
+    rememberModel(selectedModelId);
     updateSession();
 });
 sessionEl.addEventListener('change', () => switchSession(sessionEl.value));
