@@ -891,8 +891,12 @@ function isCoolingDown(model) {
 }
 // Transient means another model might do better. A bad request or an over-long conversation
 // will fail the same way everywhere, so those stop immediately.
-function isTransientFailure(status) {
-    return status === 429 || (status >= 500 && status <= 504);
+function isTransientFailure(status, message = '') {
+    if (RETRY_STATUSES.includes(status)) return true;
+    // Some providers wrap their upstream failure in an HTTP 400 response, e.g.
+    // "Provider returned error (HTTP 502)". Retry based on that upstream status too.
+    const wrappedStatus = String(message || '').match(/\bHTTP\s+(\d{3})\b/i);
+    return Boolean(wrappedStatus && RETRY_STATUSES.includes(Number(wrappedStatus[1])));
 }
 function isHopelessFailure(message) {
     return /context|too many tokens|maximum.{0,12}token|reduce the length/i.test(message);
@@ -953,7 +957,7 @@ async function chatCompletion(body, models) {
             status = response.ok ? 502 : response.status;
             message = failure || replyFailure || message;
             tried.push(model);
-            if (isHopelessFailure(message) || !isTransientFailure(status)) {
+            if (isHopelessFailure(message) || !isTransientFailure(status, message)) {
                 return { ok: false, status, message, tried, model };
             }
             coolDown(model);

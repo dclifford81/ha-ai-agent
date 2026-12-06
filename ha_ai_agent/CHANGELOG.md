@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.37
+
+- Retry wrapped upstream transient provider errors, including HTTP 400 responses reporting HTTP 502.
+
 ## 1.1.36
 
 - Retry unusable OpenRouter completions and automatically fall back to another supported model.
