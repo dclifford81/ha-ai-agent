@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.38
+
+- Pin the Home Assistant CLI release and retry transient asset-download failures during image builds.
+
 ## 1.1.37
 
 - Retry wrapped upstream transient provider errors, including HTTP 400 responses reporting HTTP 502.

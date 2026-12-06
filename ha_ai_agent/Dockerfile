@@ -6,7 +6,9 @@ RUN apk upgrade --no-cache \
 ENV npm_config_cache=/tmp/npm-cache
 ARG BUILD_ARCH
 ARG TARGETARCH
+ARG HA_CLI_VERSION=6.1.1
 
+# Pin the CLI release instead of querying GitHub's rate-limited /releases/latest API.
 RUN set -eu; \
     ADDON_ARCH="$BUILD_ARCH"; \
     if [ -z "$ADDON_ARCH" ]; then ADDON_ARCH="$TARGETARCH"; fi; \
@@ -21,9 +23,10 @@ RUN set -eu; \
         aarch64|arm64) HA_ARCH=aarch64 ;; \
         *) echo "Unsupported architecture: $ADDON_ARCH" >&2; exit 1 ;; \
     esac; \
-    HA_VERSION="$(curl -fsSL https://api.github.com/repos/home-assistant/cli/releases/latest | jq -r '.tag_name')"; \
-    test -n "$HA_VERSION"; \
-    curl -fsSL -o /usr/bin/ha "https://github.com/home-assistant/cli/releases/download/$HA_VERSION/ha_$HA_ARCH"; \
+    curl -fsSL --retry 3 --retry-delay 2 --retry-connrefused \
+        -o /usr/bin/ha \
+        "https://github.com/home-assistant/cli/releases/download/${HA_CLI_VERSION}/ha_${HA_ARCH}"; \
+    test -s /usr/bin/ha; \
     chmod +x /usr/bin/ha
 
 WORKDIR /config
