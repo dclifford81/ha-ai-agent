@@ -555,7 +555,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.34</span>
+      <span class="version-badge">v1.1.35</span>
     </span>
   </div>
   <div class="session-bar">
@@ -868,7 +868,12 @@ async function postJson(url, body, timeoutMs = 0) {
         throw error;
     }
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || ('Request failed (' + response.status + ')'));
+    if (!response.ok) {
+        const detail = data.error || data.message || '';
+        throw new Error(detail
+            ? detail + ' (HTTP ' + response.status + ')'
+            : 'The server returned HTTP ' + response.status + ' with no explanation. Check the app log in Home Assistant.');
+    }
     return data;
 }
 function approvalCard(name, args) {

@@ -6,7 +6,7 @@ import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { register as registerAgentApi } from './agent-api.mjs';
+import { register as registerAgentApi, noteError } from './agent-api.mjs';
 
 const app = express();
 const PORT = Number(process.env.IMAGE_SERVICE_PORT || 7680);
@@ -40,7 +40,8 @@ app.get('/config', (_req, res) => res.json({
     openrouterEnabled: Boolean(process.env.OPENROUTER_API_KEY)
 }));
 
-app.use('/api/agent', express.json({ limit: '2mb' }));
+const MAX_JSON_MB = 4;
+app.use('/api/agent', express.json({ limit: MAX_JSON_MB + 'mb' }));
 registerAgentApi(app);
 
 app.post('/upload', upload.single('file'), (req, res) => {
@@ -65,8 +66,15 @@ app.use((error, _req, res, next) => {
             : 'Upload error: ' + error.message;
         return res.status(400).json({ success: false, error: message });
     }
-    console.error('Request failed:', error.message);
-    return res.status(500).json({ success: false, error: 'Request failed' });
+    // A conversation that outgrew the request limit lands here, and saying so is far more
+    // useful than a bare status code.
+    const tooLarge = error.type === 'entity.too.large' || error.status === 413;
+    const status = tooLarge ? 413 : (error.status || 500);
+    const message = tooLarge
+        ? 'The conversation grew past the ' + MAX_JSON_MB + ' MB request limit. Start a new chat, or let it compact, then try again.'
+        : (error.message || 'Request failed with no stated reason');
+    noteError('http', message, status);
+    return res.status(status).json({ success: false, error: message });
 });
 
 const server = http.createServer(app);

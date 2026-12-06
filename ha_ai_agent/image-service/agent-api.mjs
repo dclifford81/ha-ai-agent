@@ -442,6 +442,19 @@ function loadFacts() {
     }
 }
 
+// ---------- recent errors ----------
+// A small ring buffer so /api/agent/status can say what actually went wrong. Without it a
+// bare status code reaches the user and there is nothing to diagnose from.
+const recentErrors = [];
+const MAX_RECENT_ERRORS = 20;
+
+function noteError(where, message, status = 0) {
+    const text = String(message || '').trim().slice(0, 300) || '(no message)';
+    recentErrors.push({ at: new Date().toISOString(), where, status, message: text });
+    if (recentErrors.length > MAX_RECENT_ERRORS) recentErrors.shift();
+    console.error('[' + where + '] ' + status + ' ' + text);
+}
+
 // ---------- saved conversations ----------
 // Conversations live on the add-on's persistent volume rather than inside one browser, so
 // the same chat is available on every device. They are filed per Home Assistant user, which
@@ -1114,7 +1127,8 @@ function register(app) {
                 dir: SESSIONS_DIR,
                 user: sessionUser(req),
                 saved: Object.keys(readUserSessions(sessionUser(req))).length
-            }
+            },
+            recentErrors: recentErrors.slice(-8).reverse()
         });
     });
 
@@ -1184,7 +1198,12 @@ function register(app) {
                 fallbackUsed: result.model !== model
             });
         } catch (error) {
-            res.status(502).json({ error: error.name === 'TimeoutError' ? 'OpenRouter request timed out' : error.message });
+            noteError('chat', error.message, error.name === 'TimeoutError' ? 504 : 502);
+            res.status(502).json({
+                error: error.name === 'TimeoutError'
+                    ? 'OpenRouter request timed out'
+                    : (error.message || 'The chat request failed with no stated reason')
+            });
         }
     });
 
@@ -1212,7 +1231,8 @@ function register(app) {
             if (!result.ok) return res.status(502).json({ error: result.message });
             res.json({ summary: String(result.payload.choices?.[0]?.message?.content || '').trim() });
         } catch (error) {
-            res.status(502).json({ error: error.name === 'TimeoutError' ? 'OpenRouter request timed out' : error.message });
+            noteError('compact', error.message, error.name === 'TimeoutError' ? 504 : 502);
+            res.status(502).json({ error: error.name === 'TimeoutError' ? 'OpenRouter request timed out' : (error.message || 'Compaction failed with no stated reason') });
         }
     });
 
@@ -1333,4 +1353,4 @@ function register(app) {
     });
 }
 
-export { register };
+export { register, noteError };
