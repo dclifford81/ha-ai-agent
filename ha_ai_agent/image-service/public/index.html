@@ -557,7 +557,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.42</span>
+      <span class="version-badge">v1.1.43</span>
     </span>
   </div>
   <div class="session-bar">
@@ -567,6 +567,9 @@ button.delete:hover{background:var(--danger-hover)}
     </button>
     <button id="delete-session" class="icon-btn danger" type="button" title="Delete chat" aria-label="Delete chat">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/></svg>
+    </button>
+    <button id="download-debug" class="icon-btn" type="button" title="Download a diagnostic ZIP for this conversation" aria-label="Download diagnostic ZIP" disabled>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
     </button>
   </div>
 </header>
@@ -625,6 +628,7 @@ const reasoningEl = document.getElementById('reasoning-effort');
 const sessionEl = document.getElementById('session');
 const newSessionButton = document.getElementById('new-session');
 const deleteSessionButton = document.getElementById('delete-session');
+const downloadDebugButton = document.getElementById('download-debug');
 const promptEl = document.getElementById('prompt');
 const sendButton = document.getElementById('send');
 const noticeEl = document.getElementById('notice');
@@ -663,6 +667,9 @@ let pumping = false;
 function setNotice(message, visible = true) {
     noticeEl.textContent = message;
     noticeEl.style.display = visible ? 'block' : 'none';
+}
+function updateDebugButton() {
+    if (downloadDebugButton) downloadDebugButton.disabled = busy || !conversation.length;
 }
 function applyAutoApproveUi() {
     const bar = document.getElementById('auto-approve-bar');
@@ -858,6 +865,7 @@ function autoGrow() {
 }
 function setBusy(value) {
     busy = value;
+    updateDebugButton();
     newSessionButton.disabled = value;
     deleteSessionButton.disabled = value;
     modelEl.disabled = value;
@@ -890,11 +898,166 @@ async function postJson(url, body, timeoutMs = 0) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
         const detail = data.error || data.message || '';
-        throw new Error(detail
+        const error = new Error(detail
             ? detail + ' (HTTP ' + response.status + ')'
             : 'The server returned HTTP ' + response.status + ' with no explanation. Check the app log in Home Assistant.');
+        error.requestId = data.requestId || '';
+        error.attempts = Number(data.attempts) || 0;
+        throw error;
     }
     return data;
+}
+function redactDebugText(value, stats) {
+    let text = String(value ?? '');
+    const patterns = [
+        [/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, () => 'Bearer [REDACTED]'],
+        [/\b(?:sk-or-v1-|sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{16,}\b/g, () => '[REDACTED TOKEN]'],
+        [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, () => '[REDACTED JWT]'],
+        [/([?&](?:access_token|refresh_token|token|api_key|key|secret|password)=)[^&#\s"'<>]+/gi, (_match, prefix) => prefix + '[REDACTED]'],
+        [/\/api\/webhook\/[A-Za-z0-9_-]{24,}/gi, () => '/api/webhook/[REDACTED]'],
+        [/(["']?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|password|secret)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&}\]]+)/gi, (_match, prefix, raw) => {
+            const quote = raw[0] === '"' || raw[0] === "'" ? raw[0] : '';
+            return prefix + (quote ? quote + '[REDACTED]' + quote : '[REDACTED]');
+        }]
+    ];
+    for (const [pattern, replacement] of patterns) {
+        text = text.replace(pattern, (...args) => {
+            stats.count += 1;
+            return replacement(...args);
+        });
+    }
+    return text;
+}
+function redactDebugValue(value, stats, parentKey = '') {
+    if (typeof value === 'string') return redactDebugText(value, stats);
+    if (Array.isArray(value)) return value.map((item) => redactDebugValue(item, stats, parentKey));
+    if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+            if (parentKey !== 'properties' && /^(?:approval_token|api[_-]?key|access[_-]?token|refresh[_-]?token|token|authorization|password|secret|supervisor_token)$/i.test(key)) {
+                stats.count += 1;
+                return [key, '[REDACTED]'];
+            }
+            return [key, redactDebugValue(item, stats, key)];
+        }));
+    }
+    return value;
+}
+function makeZip(files) {
+    const encoder = new TextEncoder();
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+        let c = n;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        crcTable[n] = c >>> 0;
+    }
+    const crc32 = (bytes) => {
+        let crc = 0xffffffff;
+        for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+        return (crc ^ 0xffffffff) >>> 0;
+    };
+    const u16 = (view, offset, value) => view.setUint16(offset, value, true);
+    const u32 = (view, offset, value) => view.setUint32(offset, value >>> 0, true);
+    const localParts = [];
+    const centralParts = [];
+    let localOffset = 0;
+    const dosDate = new Date();
+    const zipTime = (dosDate.getHours() << 11) | (dosDate.getMinutes() << 5) | Math.floor(dosDate.getSeconds() / 2);
+    const zipDate = ((Math.max(1980, dosDate.getFullYear()) - 1980) << 9) | ((dosDate.getMonth() + 1) << 5) | dosDate.getDate();
+
+    for (const file of files) {
+        const name = encoder.encode(file.name);
+        const data = encoder.encode(file.content);
+        const checksum = crc32(data);
+        const local = new Uint8Array(30 + name.length);
+        const localView = new DataView(local.buffer);
+        u32(localView, 0, 0x04034b50); u16(localView, 4, 20); u16(localView, 6, 0x0800);
+        u16(localView, 8, 0); u16(localView, 10, zipTime); u16(localView, 12, zipDate);
+        u32(localView, 14, checksum); u32(localView, 18, data.length); u32(localView, 22, data.length);
+        u16(localView, 26, name.length); u16(localView, 28, 0); local.set(name, 30);
+        localParts.push(local, data);
+
+        const central = new Uint8Array(46 + name.length);
+        const centralView = new DataView(central.buffer);
+        u32(centralView, 0, 0x02014b50); u16(centralView, 4, 20); u16(centralView, 6, 20);
+        u16(centralView, 8, 0x0800); u16(centralView, 10, 0); u16(centralView, 12, zipTime); u16(centralView, 14, zipDate);
+        u32(centralView, 16, checksum); u32(centralView, 20, data.length); u32(centralView, 24, data.length);
+        u16(centralView, 28, name.length); u16(centralView, 30, 0); u16(centralView, 32, 0);
+        u16(centralView, 34, 0); u16(centralView, 36, 0); u32(centralView, 38, 0); u32(centralView, 42, localOffset);
+        central.set(name, 46);
+        centralParts.push(central);
+        localOffset += local.length + data.length;
+    }
+    const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0);
+    const end = new Uint8Array(22);
+    const endView = new DataView(end.buffer);
+    u32(endView, 0, 0x06054b50); u16(endView, 4, 0); u16(endView, 6, 0);
+    u16(endView, 8, files.length); u16(endView, 10, files.length);
+    u32(endView, 12, centralSize); u32(endView, 16, localOffset); u16(endView, 20, 0);
+    return new Blob([...localParts, ...centralParts, end], { type: 'application/zip' });
+}
+async function downloadDebugArchive() {
+    if (!conversation.length || busy) return;
+    const approved = window.confirm(
+        'The ZIP will contain this conversation and tool results, the selected model and settings, active system instructions, tool definitions, and recent request-attempt diagnostics. Common credential patterns are redacted, but review the ZIP before sharing because it may still contain sensitive Home Assistant details. Continue?'
+    );
+    if (!approved) return;
+
+    downloadDebugButton.disabled = true;
+    setNotice('Preparing diagnostic ZIP…');
+    try {
+        const query = new URLSearchParams({ conversation_id: currentSessionId || '', model: selectedModelId || '' });
+        const response = await fetch(endpoint('debug-info') + '?' + query.toString(), { cache: 'no-store' });
+        const diagnostics = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(diagnostics.error || 'Could not collect diagnostics');
+        const redactions = { count: 0 };
+        const session = sessions[currentSessionId] || {};
+        const bundle = {
+            'README.txt': 'Hestia conversation diagnostic bundle\n\n' +
+                'Review all files before sharing. The archive contains the current conversation (including tool calls and results), model metadata, settings, active system instructions, tool schemas, runtime information, and recent request attempts for this conversation.\n' +
+                'Common credential formats and labeled secret values are redacted automatically, but redaction is best-effort and cannot guarantee that every secret or personal detail is removed.\n' +
+                'API keys, Home Assistant Supervisor tokens, and configured MCP URLs/header values are not included as configuration fields. Uploaded file contents are not added as separate files. Recent attempt records are held in memory and may be absent after an add-on restart.\n' +
+                'Generated at: ' + new Date().toISOString() + '\n',
+            'conversation.json': {
+                id: currentSessionId,
+                title: session.title || 'New chat',
+                selectedModel: selectedModelId,
+                reasoningEffort: selectedReasoningEffort,
+                updatedAt: session.updatedAt || null,
+                client: {
+                    userAgent: navigator.userAgent,
+                    language: navigator.language,
+                    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                    platform: navigator.platform || ''
+                },
+                messages: conversation
+            },
+            'diagnostics.json': diagnostics,
+            'system-instructions.txt': String(diagnostics.systemPrompt || '(system prompt unavailable)'),
+            'tool-definitions.json': diagnostics.toolDefinitions || []
+        };
+        const files = Object.entries(bundle).map(([name, content]) => ({
+            name,
+            content: typeof content === 'string'
+                ? redactDebugText(content, redactions)
+                : JSON.stringify(redactDebugValue(content, redactions), null, 2)
+        }));
+        files.find((file) => file.name === 'README.txt').content += '\nRedactions applied: ' + redactions.count + '\n';
+        const blob = makeZip(files);
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        const safeTitle = String(session.title || 'conversation').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'conversation';
+        link.download = 'hestia-debug-' + safeTitle + '-' + new Date().toISOString().replace(/[:.]/g, '-') + '.zip';
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setNotice('Diagnostic ZIP downloaded. Review it before sharing.', true);
+    } catch (error) {
+        setNotice('Could not create diagnostic ZIP: ' + error.message, true);
+    } finally {
+        updateDebugButton();
+    }
 }
 function approvalCard(name, args) {
     return new Promise((resolve) => {
@@ -1065,6 +1228,7 @@ function switchSession(id) {
 function renderConversation() {
     const sess = sessions[currentSessionId];
     conversation = (sess && Array.isArray(sess.messages) ? sess.messages : []).slice();
+    updateDebugButton();
     messagesEl.replaceChildren();
     applyAutoApproveUi();
     if (!conversation.length) {
@@ -1082,6 +1246,7 @@ function newSession() {
     sessions[currentSessionId].model = model;
     renderSessionSelect();
     conversation = [];
+    updateDebugButton();
     revealFilterFor(model);
     applyModel(model);
     messagesEl.replaceChildren();
@@ -1343,6 +1508,7 @@ async function maybeCompact() {
         const data = await postJson(endpoint('compact'), {
             model: selectedModelId,
             reasoningEffort: selectedReasoningEffort,
+            conversation_id: currentSessionId,
             messages: conversation.slice(0, cut)
         }, CHAT_TIMEOUT_MS);
         const summary = String(data.summary || '').trim();
@@ -1394,6 +1560,7 @@ async function runAgent() {
         const data = await postJson(endpoint('chat'), {
             model: selectedModelId,
             reasoningEffort: selectedReasoningEffort,
+            conversation_id: currentSessionId,
             messages: conversation
         }, CHAT_TIMEOUT_MS);
         if (data.usage) {
@@ -1602,7 +1769,10 @@ async function runTurn(prompt) {
         await runAgent();
         return true;
     } catch (error) {
-        showMessage('system', 'Request failed: ' + error.message);
+        const debugRef = error.requestId
+            ? ' (debug request ' + error.requestId + (error.attempts ? ', ' + error.attempts + ' attempts' : '') + ')'
+            : '';
+        showMessage('system', 'Request failed: ' + error.message + debugRef);
         return false;
     } finally {
         setBusy(false);
@@ -1652,6 +1822,7 @@ reasoningEl.addEventListener('change', () => {
 sessionEl.addEventListener('change', () => switchSession(sessionEl.value));
 newSessionButton.addEventListener('click', newSession);
 deleteSessionButton.addEventListener('click', () => deleteSession(currentSessionId));
+downloadDebugButton.addEventListener('click', downloadDebugArchive);
 document.getElementById('filter-free').addEventListener('change', filterModels);
 document.getElementById('filter-paid').addEventListener('change', filterModels);
 // The model list loads after the sessions, because restoring a chat resolves its stored

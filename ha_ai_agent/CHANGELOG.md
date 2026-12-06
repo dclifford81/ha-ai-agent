@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.43
+
+- Add a per-conversation diagnostic ZIP with request-attempt history and redacted context.
+
 ## 1.1.42
 
 - Keep Hestia's user-visible replies and progress updates in English.

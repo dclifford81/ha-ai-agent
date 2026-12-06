@@ -250,6 +250,12 @@ Check it at `/api/agent/status`:
 
 `user` shows which file your chats are being filed under. If it reads `default` while you are signed in to Home Assistant, ingress is not passing a user through, and everyone shares one file.
 
+## Diagnostic ZIP
+
+Use the download icon beside the conversation controls to export a ZIP for the open conversation. It includes the chat transcript and tool results, selected model/reasoning setting, browser and add-on runtime details, the active system instructions (including custom rules/facts), tool definitions, and recent model-request attempts with model/provider, token/cost usage, HTTP/upstream status and retry outcomes.
+
+API keys, Supervisor tokens and configured MCP URLs/header values are not included as configuration fields. Common credential patterns and approval tokens are redacted, and uploaded files are not attached separately. Redaction is best-effort: tool results or messages can still contain sensitive Home Assistant details, so review the archive before sharing it. Recent request-attempt records are kept in memory and may be absent after an add-on restart. The ZIP is assembled in your browser; Hestia does not upload it to a third party.
+
 ## Copying a message
 
 Every message you send and every reply has a small **Copy** button in its bottom-right corner. It appears on hover on a desktop, and is permanently faint on a touch screen. It briefly reads *Copied*.

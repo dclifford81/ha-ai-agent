@@ -459,6 +459,38 @@ function noteError(where, message, status = 0) {
     console.error('[' + where + '] ' + status + ' ' + text);
 }
 
+// Short-lived, per-conversation request attempts for the user's diagnostic export. Never
+// store prompts or completion contents here; the archive gets those from the current browser.
+const recentDebugEvents = [];
+const MAX_DEBUG_EVENTS = 300;
+function recordDebugAttempt(context, event) {
+    if (!context?.conversationId) return;
+    recentDebugEvents.push({
+        at: new Date().toISOString(),
+        user: context.user || 'default',
+        conversationId: String(context.conversationId).slice(0, 100),
+        requestId: String(context.requestId || '').slice(0, 80),
+        operation: context.operation === 'compact' ? 'compact' : 'chat',
+        attempt: Number(event.attempt) || 1,
+        model: String(event.model || '').slice(0, 200),
+        provider: String(event.provider || '').slice(0, 100),
+        finishReason: String(event.finishReason || '').slice(0, 80),
+        usage: event.usage && typeof event.usage === 'object' ? {
+            promptTokens: Number(event.usage.prompt_tokens) || 0,
+            completionTokens: Number(event.usage.completion_tokens) || 0,
+            totalTokens: Number(event.usage.total_tokens) || 0,
+            reasoningTokens: Number(event.usage.completion_tokens_details?.reasoning_tokens) || 0,
+            cost: Number.isFinite(Number(event.usage.cost)) ? Number(event.usage.cost) : null
+        } : null,
+        outcome: event.outcome === 'success' ? 'success' : event.outcome === 'retry' ? 'retry' : 'failed',
+        httpStatus: Number(event.httpStatus) || 0,
+        upstreamStatus: Number(event.upstreamStatus) || 0,
+        retryable: Boolean(event.retryable),
+        error: String(event.error || '').slice(0, 500)
+    });
+    if (recentDebugEvents.length > MAX_DEBUG_EVENTS) recentDebugEvents.shift();
+}
+
 // ---------- saved conversations ----------
 // Conversations live on the add-on's persistent volume rather than inside one browser, so
 // the same chat is available on every device. They are filed per Home Assistant user, which
@@ -945,7 +977,7 @@ async function modelCandidates(preferred) {
 
 // `models` is the candidate list, or a single model id. Two passes: every candidate once,
 // then once more after a pause, in case the whole free tier was briefly busy.
-async function chatCompletion(body, models) {
+async function chatCompletion(body, models, context = {}) {
     const list = Array.isArray(models) ? models : [models];
     const deadline = Date.now() + TOTAL_DEADLINE_MS;
     const tried = [];
@@ -974,6 +1006,10 @@ async function chatCompletion(body, models) {
                 if (error.name !== 'TimeoutError' && error.name !== 'AbortError') throw error;
                 status = 504;
                 message = 'no answer within ' + Math.round(budget / 1000) + ' seconds';
+                recordDebugAttempt(context, {
+                    attempt: tried.length + 1, model, outcome: 'retry', httpStatus: 504,
+                    retryable: true, error: message
+                });
                 tried.push(model);
                 coolDown(model);
                 continue;
@@ -983,11 +1019,26 @@ async function chatCompletion(body, models) {
             // Treat either as a failed attempt so cooldown, retry and model fallback can run.
             const failure = payloadError(payload);
             const replyFailure = response.ok && !failure ? completionReplyError(payload) : '';
-            if (response.ok && !failure && !replyFailure) return { ok: true, payload, model, tried, attempts: tried.length + 1 };
+            if (response.ok && !failure && !replyFailure) {
+                recordDebugAttempt(context, {
+                    attempt: tried.length + 1, model, outcome: 'success', httpStatus: response.status,
+                    provider: payload.provider || payload.choices?.[0]?.provider || '',
+                    finishReason: payload.choices?.[0]?.finish_reason || '', usage: payload.usage
+                });
+                return { ok: true, payload, model, tried, attempts: tried.length + 1 };
+            }
             status = response.ok ? 502 : response.status;
             message = failure || replyFailure || message;
             tried.push(model);
-            if (isHopelessFailure(message) || !isTransientFailure(status, message)) {
+            const hopeless = isHopelessFailure(message);
+            const retryable = !hopeless && isTransientFailure(status, message);
+            const wrappedStatus = String(message).match(/\bHTTP\s+(\d{3})\b/i);
+            recordDebugAttempt(context, {
+                attempt: tried.length, model, outcome: retryable ? 'retry' : 'failed',
+                httpStatus: response.status, upstreamStatus: wrappedStatus ? Number(wrappedStatus[1]) : 0,
+                retryable, error: message
+            });
+            if (!retryable) {
                 return { ok: false, status, message, tried, model };
             }
             coolDown(model);
@@ -1183,6 +1234,61 @@ function register(app) {
         });
     });
 
+    app.get('/api/agent/debug-info', async (req, res) => {
+        res.set('Cache-Control', 'no-store');
+        const user = sessionUser(req);
+        const conversationId = String(req.query.conversation_id || '').slice(0, 100);
+        const modelId = String(req.query.model || '').slice(0, 200);
+        try {
+            let modelList = [];
+            let modelListError = '';
+            try { modelList = await getModels(); }
+            catch (error) { modelListError = error.message; }
+            let toolDefinitions = [];
+            try { toolDefinitions = await buildToolDefinitions(); }
+            catch { /* partial diagnostic bundle is still useful */ }
+            const userData = readUserFile(user);
+            const events = recentDebugEvents
+                .filter((event) => event.user === user && event.conversationId === conversationId)
+                .slice(-60)
+                .map(({ at, requestId, operation, attempt, model, provider, finishReason, usage, outcome, httpStatus, upstreamStatus, retryable, error }) => ({
+                    at, requestId, operation, attempt, model, provider, finishReason, usage, outcome, httpStatus, upstreamStatus, retryable, error
+                }));
+            res.json({
+                generatedAt: new Date().toISOString(),
+                app: {
+                    name: 'Hestia', version: process.env.ADDON_VERSION || 'dev',
+                    node: process.version, platform: process.platform, architecture: process.arch
+                },
+                runtime: {
+                    uptimeSeconds: Math.floor(process.uptime()),
+                    openRouterConfigured: Boolean(API_KEY),
+                    providerHost: (() => { try { return new URL(BASE_URL).host; } catch { return ''; } })(),
+                    defaultModel: process.env.OPENROUTER_MODEL || '',
+                    autoApprove: AUTO_APPROVE,
+                    mcp: {
+                        configured: MCP_SERVERS.length,
+                        loaded: Array.from(mcpSessions.values()).filter((session) => session.loaded).length,
+                        tools: mcpToolRegistry.size,
+                        hasRecentError: Boolean(mcpLastError)
+                    },
+                    customRulesPresent: Boolean(loadUserRules()),
+                    skills: listSkills().map((skill) => skill.name),
+                    factsCount: loadFacts().split('\n').filter((line) => line.trim().startsWith('- ')).length,
+                    modelListError
+                },
+                settings: cleanSettings(userData.settings),
+                selectedModel: modelList.find((model) => model.id === modelId) || null,
+                systemPrompt: systemPrompt(),
+                compactionPrompt: COMPACT_PROMPT,
+                toolDefinitions,
+                requestAttempts: events
+            });
+        } catch (error) {
+            res.status(500).json({ error: error.message || 'Could not assemble debug diagnostics' });
+        }
+    });
+
     app.get('/api/agent/models', async (req, res) => {
         try {
             res.json({ models: await getModels() });
@@ -1201,6 +1307,10 @@ function register(app) {
         let messages;
         try { messages = normalizeMessages(req.body.messages); }
         catch (error) { return res.status(400).json({ error: error.message }); }
+        const debugContext = {
+            user: sessionUser(req), conversationId: String(req.body?.conversation_id || '').slice(0, 100),
+            requestId: randomUUID(), operation: 'chat'
+        };
 
         try {
             const candidates = await modelCandidates(model);
@@ -1208,11 +1318,15 @@ function register(app) {
                 messages: [{ role: 'system', content: systemPrompt() }, ...messages],
                 tools: await buildToolDefinitions(),
                 tool_choice: 'auto'
-            }, model, req.body?.reasoningEffort), candidates);
+            }, model, req.body?.reasoningEffort), candidates, debugContext);
             if (!result.ok) {
                 const distinct = [...new Set(result.tried || [])];
                 const alsoTried = distinct.length > 1 ? ' (tried ' + distinct.join(', ') + ')' : '';
-                return res.status(result.status === 429 ? 429 : 502).json({ error: result.message + alsoTried });
+                return res.status(result.status === 429 ? 429 : 502).json({
+                    error: result.message + alsoTried,
+                    requestId: debugContext.requestId,
+                    attempts: (result.tried || []).length
+                });
             }
             const payload = result.payload;
             const message = payload.choices?.[0]?.message;
@@ -1246,14 +1360,20 @@ function register(app) {
                 usage: payload.usage || null,
                 // Which model actually answered, so a fallback is visible rather than silent.
                 model: result.model,
-                fallbackUsed: result.model !== model
+                fallbackUsed: result.model !== model,
+                requestId: debugContext.requestId
             });
         } catch (error) {
+            recordDebugAttempt(debugContext, {
+                attempt: 1, model, outcome: 'failed', httpStatus: error.name === 'TimeoutError' ? 504 : 502,
+                error: error.message
+            });
             noteError('chat', error.message, error.name === 'TimeoutError' ? 504 : 502);
             res.status(502).json({
                 error: error.name === 'TimeoutError'
                     ? 'OpenRouter request timed out'
-                    : (error.message || 'The chat request failed with no stated reason')
+                    : (error.message || 'The chat request failed with no stated reason'),
+                requestId: debugContext.requestId
             });
         }
     });
@@ -1271,6 +1391,10 @@ function register(app) {
         try { messages = normalizeMessages(req.body.messages); }
         catch (error) { return res.status(400).json({ error: error.message }); }
         if (!messages.length) return res.json({ summary: '' });
+        const debugContext = {
+            user: sessionUser(req), conversationId: String(req.body?.conversation_id || '').slice(0, 100),
+            requestId: randomUUID(), operation: 'compact'
+        };
         try {
             const result = await chatCompletion(withReasoningEffort({
                 messages: [
@@ -1278,10 +1402,14 @@ function register(app) {
                     ...messages,
                     { role: 'user', content: 'Write the brief now, as terse notes.' }
                 ]
-            }, model, req.body?.reasoningEffort), model);
-            if (!result.ok) return res.status(502).json({ error: result.message });
-            res.json({ summary: String(result.payload.choices?.[0]?.message?.content || '').trim() });
+            }, model, req.body?.reasoningEffort), model, debugContext);
+            if (!result.ok) return res.status(502).json({ error: result.message, requestId: debugContext.requestId, attempts: (result.tried || []).length });
+            res.json({ summary: String(result.payload.choices?.[0]?.message?.content || '').trim(), requestId: debugContext.requestId });
         } catch (error) {
+            recordDebugAttempt(debugContext, {
+                attempt: 1, model, outcome: 'failed', httpStatus: error.name === 'TimeoutError' ? 504 : 502,
+                error: error.message
+            });
             noteError('compact', error.message, error.name === 'TimeoutError' ? 504 : 502);
             res.status(502).json({ error: error.name === 'TimeoutError' ? 'OpenRouter request timed out' : (error.message || 'Compaction failed with no stated reason') });
         }
