@@ -331,6 +331,20 @@ button.delete:hover{background:var(--danger-hover)}
 /* Cost on the left, copy on the right, sharing one line under the message. */
 .bubble-foot{display:flex;align-items:center;gap:10px;margin-top:8px}
 .cost{font-size:11px;color:var(--text-3);white-space:nowrap}
+/* Offered when a turn stops before finishing, so resuming is a click rather than retyping. */
+.continue-card{
+  align-self:flex-start;width:100%;max-width:min(680px,92%);
+  background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--r-sm);padding:12px 14px;
+  display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+}
+.continue-card p{margin:0;flex:1 1 240px;font-size:12.5px;color:var(--text-2);line-height:1.5}
+.continue-btn{
+  flex:0 0 auto;font-size:12.5px;font-weight:650;
+  padding:6px 14px;border-radius:var(--r);
+  background:var(--primary);border:1px solid transparent;color:var(--on-primary);
+}
+.continue-btn:hover{background:var(--primary-2)}
 .bubble:hover .copy-btn,.copy-btn:focus-visible{opacity:1}
 @media (hover:none){.copy-btn{opacity:.7}}
 .copy-btn.copied{color:var(--ok-fg);border-color:var(--ok-bd);opacity:1}
@@ -541,7 +555,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.32</span>
+      <span class="version-badge">v1.1.33</span>
     </span>
   </div>
   <div class="session-bar">
@@ -721,6 +735,60 @@ function showCost(bubble, cost, tokens) {
         ? '$' + cost.toFixed(4) + ' · ' + tokens.toLocaleString() + ' tokens'
         : 'free · ' + tokens.toLocaleString() + ' tokens';
     foot.prepend(line);
+}
+// True when the last turn stopped before the model gave a final answer.
+let turnIncomplete = false;
+// The steps the model itself said were still open, read back from its last write_todos.
+function outstandingTodos() {
+    for (let i = conversation.length - 1; i >= 0; i--) {
+        const message = conversation[i];
+        if (message.role !== 'assistant' || !Array.isArray(message.tool_calls)) continue;
+        for (const call of message.tool_calls) {
+            if (call.function?.name !== 'write_todos') continue;
+            try {
+                const todos = JSON.parse(call.function.arguments || '{}').todos || [];
+                return todos.filter((t) => t.status !== 'completed').map((t) => '- ' + t.content + ' (' + t.status + ')');
+            } catch { return null; }
+        }
+    }
+    return null;
+}
+// A continuation the model can act on, rather than a bare "continue" it has to interpret.
+function continuePrompt() {
+    const lines = ['Continue the task from where you left off. The previous turn stopped before you finished.'];
+    const open = outstandingTodos();
+    if (open && open.length) {
+        lines.push('', 'These steps from your own todo list are still open:');
+        lines.push(...open);
+        lines.push('', 'Do not redo the steps you already completed.');
+    } else {
+        lines.push('', 'Pick up from the last thing you did. Do not start over.');
+    }
+    lines.push('If the task is actually finished, say so plainly instead of redoing work.');
+    return lines.join('\n');
+}
+// "continue" typed by hand means the same thing as the button.
+const CONTINUE_WORDS = /^(continue|carry on|keep going|go on|resume|proceed|finish it|finish|go ahead)[.!]?$/i;
+function isContinuation(text) {
+    return CONTINUE_WORDS.test(String(text || '').trim());
+}
+function showContinueCard(reason) {
+    const card = document.createElement('div');
+    card.className = 'continue-card';
+    const text = document.createElement('p');
+    text.textContent = reason;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'continue-btn';
+    button.textContent = 'Continue';
+    button.addEventListener('click', () => {
+        card.remove();
+        promptEl.value = continuePrompt();
+        sendMessage();
+    });
+    card.append(text, button);
+    messagesEl.append(card);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 function showToolResult(name, result, intent) {
     // Todos get their own card; a JSON dump of a checklist is unreadable.
@@ -1223,6 +1291,7 @@ async function runAgent() {
     let turnTokens = 0;
     let lastAnswer = null;
     let fallbackNoted = false;
+    turnIncomplete = false;
     try {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         await maybeCompact();
@@ -1254,8 +1323,9 @@ async function runAgent() {
             return false;
         });
         if (repeated) {
-            showMessage('system', 'The model asked for the same ' + (repeated.function?.name || 'tool') +
-                ' twice with identical arguments, so I stopped rather than spend the remaining rounds on it. Send a follow-up telling it what to do next.');
+            turnIncomplete = true;
+            showContinueCard('The model asked for the same ' + (repeated.function?.name || 'tool') +
+                ' twice with identical arguments, so I stopped rather than spend the remaining rounds on it.');
             return;
         }
 
@@ -1288,16 +1358,18 @@ async function runAgent() {
         }
         errorStreak = roundFailures === calls.length ? errorStreak + 1 : 0;
         if (errorStreak >= ERROR_STREAK_LIMIT) {
-            showMessage('system', 'Stopped: ' + ERROR_STREAK_LIMIT +
-                ' rounds in a row where every tool call failed, so it is stuck rather than working. The errors above say why - tell it what to do differently, or fix the cause and resend.');
+            turnIncomplete = true;
+            showContinueCard('Stopped: ' + ERROR_STREAK_LIMIT +
+                ' rounds in a row where every tool call failed, so it is stuck rather than working. The errors above say why.');
             return;
         }
         // Anything that is not a plain file read may have changed state, so the same
         // read is worth allowing again after it.
         if (calls.some((call) => !READ_ONLY_TOOLS.includes(call.function?.name || ''))) seen.clear();
     }
-    showMessage('system', 'Stopped after ' + MAX_TOOL_ROUNDS +
-        ' tool rounds without a final answer. The work so far is above - send a follow-up to continue.');
+    turnIncomplete = true;
+    showContinueCard('Stopped after ' + MAX_TOOL_ROUNDS +
+        ' tool rounds without a final answer. The work so far is above.');
     } finally {
         if (lastAnswer && (turnCost > 0 || turnTokens > 0)) showCost(lastAnswer, turnCost, turnTokens);
     }
@@ -1400,6 +1472,8 @@ async function runTurn(prompt) {
     const model = selectedModelId;
     if (!model) { setNotice('Choose a model from the list.'); return false; }
     let content = prompt;
+    // A typed "continue" is turned into the same instruction the button sends.
+    if (isContinuation(content) && turnIncomplete) content = continuePrompt();
     const hasImages = uploadedFiles.some((f) => (f.type || '').startsWith('image/'));
     if (hasImages) {
         const selectedModel = availableModels.find((m) => m.id === selectedModelId);

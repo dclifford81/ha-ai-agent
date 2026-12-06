@@ -277,6 +277,29 @@ The figure comes from OpenRouter's own usage accounting (`usage.cost` on each re
 
 The line is added when the turn ends, including when it stops early, and only to the reply it belongs to.
 
+## Continuing a stopped turn
+
+When a turn stops before the model gives a final answer - it hit the round cap, kept repeating one call, or every tool call started failing - Hestia says so and offers a **Continue** button rather than leaving you to retype something.
+
+Pressing it does not just resend the word "continue". It sends an instruction built from the model's own todo list:
+
+```
+Continue the task from where you left off. The previous turn stopped before you finished.
+
+These steps from your own todo list are still open:
+- Fix Branch B time bound (in_progress)
+- Validate config (pending)
+
+Do not redo the steps you already completed.
+If the task is actually finished, say so plainly instead of redoing work.
+```
+
+Completed steps are left out, so a model that has already done half the work is not nudged into repeating it. If it never wrote a todo list, the instruction falls back to "pick up from the last thing you did, do not start over".
+
+Typing `continue` by hand does the same thing, as do `carry on`, `keep going`, `resume` and `proceed` - but only when the previous turn actually stopped early. A normal question containing the word "continue" is sent untouched.
+
+The button only appears for a turn that genuinely stopped short. A turn that ends with an answer shows nothing, because there is nothing to continue.
+
 ## Prompt queueing
 
 While the agent is replying, the message box stays open. Anything you send then is queued instead of being dropped, listed above the composer, and sent automatically one at a time in order once the current reply finishes. Each queued prompt has an x to remove it before it runs. The queue lives in the page, so a reload clears it, and the agent stops draining it if a request fails so the rest are not lost to a broken model.
