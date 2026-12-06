@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.40
+
+- Handle unset BUILD_ARCH/TARGETARCH safely under `set -u` during Docker builds.
+
 ## 1.1.39
 
 - Use portable curl retry flags and log the Home Assistant CLI version/architecture during builds.

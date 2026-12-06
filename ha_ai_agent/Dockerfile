@@ -10,8 +10,8 @@ ARG HA_CLI_VERSION=6.1.1
 
 # Pin the CLI release instead of querying GitHub's rate-limited /releases/latest API.
 RUN set -eu; \
-    ADDON_ARCH="$BUILD_ARCH"; \
-    if [ -z "$ADDON_ARCH" ]; then ADDON_ARCH="$TARGETARCH"; fi; \
+    ADDON_ARCH="${BUILD_ARCH:-}"; \
+    if [ -z "$ADDON_ARCH" ]; then ADDON_ARCH="${TARGETARCH:-}"; fi; \
     if [ -z "$ADDON_ARCH" ]; then \
         case "$(uname -m)" in \
             x86_64) ADDON_ARCH=amd64 ;; \
@@ -23,10 +23,10 @@ RUN set -eu; \
         aarch64|arm64) HA_ARCH=aarch64 ;; \
         *) echo "Unsupported architecture: $ADDON_ARCH" >&2; exit 1 ;; \
     esac; \
-    echo "Downloading Home Assistant CLI ${HA_CLI_VERSION} for ${HA_ARCH}"; \
+    echo "Downloading Home Assistant CLI ${HA_CLI_VERSION:-6.1.1} for ${HA_ARCH}"; \
     curl -fsSL --retry 3 --retry-delay 2 \
         -o /usr/bin/ha \
-        "https://github.com/home-assistant/cli/releases/download/${HA_CLI_VERSION}/ha_${HA_ARCH}"; \
+        "https://github.com/home-assistant/cli/releases/download/${HA_CLI_VERSION:-6.1.1}/ha_${HA_ARCH}"; \
     test -s /usr/bin/ha; \
     chmod +x /usr/bin/ha
 
