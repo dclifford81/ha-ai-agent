@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.41
+
+- Add a per-user reasoning-effort control, respecting each model's advertised effort support.
+
 ## 1.1.40
 
 - Handle unset BUILD_ARCH/TARGETARCH safely under `set -u` during Docker builds.

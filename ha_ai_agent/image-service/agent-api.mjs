@@ -19,6 +19,8 @@ const MAX_TOOL_MESSAGE = 48 * 1024;
 // When on, write_file / run_command / MCP tools run without an approval round-trip.
 const AUTO_APPROVE = /^(1|true|yes|on)$/i.test(String(process.env.AUTO_APPROVE || '').trim());
 const MODEL_CACHE_MS = 10 * 60 * 1000;
+const REASONING_EFFORT_VALUES = new Set(['max', 'xhigh', 'high', 'medium', 'low', 'minimal', 'none']);
+const REASONING_SETTING_VALUES = new Set(['default', ...REASONING_EFFORT_VALUES]);
 const MAX_TOOL_CALLS_PER_TURN = 8;
 const pendingApprovals = new Map();
 let modelCache = { expires: 0, data: [] };
@@ -510,10 +512,14 @@ function writeUserSessions(user, list) {
     writeUserFile(user, { sessions: list, settings: readUserFile(user).settings });
 }
 
-// The model is the one setting that should follow the user between devices.
+// Model and reasoning preferences should follow the user between devices.
 function cleanSettings(value) {
     const model = String((value && value.model) || '').slice(0, 200);
-    return /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}$/.test(model) ? { model } : {};
+    const settings = {};
+    if (/^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}$/.test(model)) settings.model = model;
+    const reasoningEffort = String((value && value.reasoningEffort) || '');
+    if (REASONING_SETTING_VALUES.has(reasoningEffort)) settings.reasoningEffort = reasoningEffort;
+    return settings;
 }
 
 // Never trust the shape of what arrives from the browser.
@@ -808,6 +814,11 @@ async function getModels() {
             promptPrice: model.pricing?.prompt || null,
             completionPrice: model.pricing?.completion || null,
             supportsImage: Array.isArray(model.architecture?.input_modalities) && model.architecture.input_modalities.includes('image'),
+            supportedParameters: Array.isArray(model.supported_parameters) ? model.supported_parameters : [],
+            reasoningEfforts: Array.isArray(model.reasoning?.supported_efforts) ? model.reasoning.supported_efforts : [],
+            supportsReasoningEffort: (Array.isArray(model.supported_parameters) &&
+                (model.supported_parameters.includes('reasoning_effort') || model.supported_parameters.includes('reasoning'))) ||
+                (Array.isArray(model.reasoning?.supported_efforts) && model.reasoning.supported_efforts.length > 0),
             recommended: isRecommended(model.id)
         }))
     };
@@ -829,6 +840,19 @@ const RECOMMENDED_MODELS = [
 
 function isRecommended(modelId) {
     return RECOMMENDED_MODELS.some((pattern) => pattern.test(String(modelId || '')));
+}
+
+function supportsReasoningEffort(modelId, effort) {
+    if (!REASONING_EFFORT_VALUES.has(effort)) return false;
+    const model = modelCache.data.find((item) => item.id === modelId);
+    if (!model?.supportsReasoningEffort) return false;
+    return !model.reasoningEfforts.length || model.reasoningEfforts.includes(effort);
+}
+
+function withReasoningEffort(body, modelId, effort) {
+    const request = { ...body };
+    if (supportsReasoningEffort(modelId, effort)) request.reasoning_effort = effort;
+    return request;
 }
 
 // Free tiers are rate limited hard, and a 429 or 5xx is usually momentary. Retrying with
@@ -933,11 +957,15 @@ async function chatCompletion(body, models) {
             if (remaining < GIVE_UP_MS) { gaveUp = true; break; }
             const budget = Math.min(REQUEST_TIMEOUT_MS, remaining);
             let response;
+            const requestBody = { ...body, model };
+            if (requestBody.reasoning_effort && !supportsReasoningEffort(model, requestBody.reasoning_effort)) {
+                delete requestBody.reasoning_effort;
+            }
             try {
                 response = await fetch(API_ROOT + '/chat/completions', {
                     method: 'POST',
                     headers: { Authorization: 'Bearer ' + API_KEY, 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ ...body, model }),
+                    body: JSON.stringify(requestBody),
                     signal: AbortSignal.timeout(budget)
                 });
             } catch (error) {
@@ -1174,11 +1202,11 @@ function register(app) {
 
         try {
             const candidates = await modelCandidates(model);
-            const result = await chatCompletion({
+            const result = await chatCompletion(withReasoningEffort({
                 messages: [{ role: 'system', content: systemPrompt() }, ...messages],
                 tools: await buildToolDefinitions(),
                 tool_choice: 'auto'
-            }, candidates);
+            }, model, req.body?.reasoningEffort), candidates);
             if (!result.ok) {
                 const distinct = [...new Set(result.tried || [])];
                 const alsoTried = distinct.length > 1 ? ' (tried ' + distinct.join(', ') + ')' : '';
@@ -1242,13 +1270,13 @@ function register(app) {
         catch (error) { return res.status(400).json({ error: error.message }); }
         if (!messages.length) return res.json({ summary: '' });
         try {
-            const result = await chatCompletion({
+            const result = await chatCompletion(withReasoningEffort({
                 messages: [
                     { role: 'system', content: COMPACT_PROMPT },
                     ...messages,
                     { role: 'user', content: 'Write the brief now, as terse notes.' }
                 ]
-            }, model);
+            }, model, req.body?.reasoningEffort), model);
             if (!result.ok) return res.status(502).json({ error: result.message });
             res.json({ summary: String(result.payload.choices?.[0]?.message?.content || '').trim() });
         } catch (error) {
@@ -1271,8 +1299,9 @@ function register(app) {
         const user = sessionUser(req);
         try {
             const data = readUserFile(user);
-            writeUserFile(user, { sessions: data.sessions, settings: cleanSettings(req.body) });
-            res.json({ ok: true, settings: cleanSettings(req.body) });
+            const settings = cleanSettings({ ...data.settings, ...(req.body || {}) });
+            writeUserFile(user, { sessions: data.sessions, settings });
+            res.json({ ok: true, settings });
         } catch (error) {
             res.status(507).json({ error: error.message });
         }

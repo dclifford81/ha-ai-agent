@@ -221,11 +221,11 @@ button.delete:hover{background:var(--danger-hover)}
 }
 .chip:has(input:checked){background:var(--primary-dim);border-color:var(--primary-line);color:var(--primary-soft-fg)}
 .model-field{display:flex;align-items:center;gap:10px;flex:1 1 320px;min-width:0}
-.model-field > label{
+.model-field > label,.reasoning-field > label{
   font-size:11px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;
   color:var(--text-3);flex-shrink:0;
 }
-#model{
+#model,#reasoning-effort{
   flex:1;min-width:0;height:38px;
   padding:0 34px 0 12px;
   border-radius:var(--r);
@@ -241,8 +241,9 @@ button.delete:hover{background:var(--danger-hover)}
   background-size:15px;
   transition:border-color .15s;
 }
-#model:hover:not(:disabled){border-color:var(--hover-bd)}
-#model:disabled{opacity:.5;cursor:default}
+#model:hover:not(:disabled),#reasoning-effort:hover:not(:disabled){border-color:var(--hover-bd)}
+#model:disabled,#reasoning-effort:disabled{opacity:.5;cursor:default}
+.reasoning-field{display:flex;align-items:center;gap:10px;flex:0 1 235px;min-width:205px}
 
 /* ---------- notice ---------- */
 .notice{
@@ -533,6 +534,7 @@ button.delete:hover{background:var(--danger-hover)}
   .session-bar select{flex:1;min-width:0}
   .session-bar button{flex:0 0 auto;padding:0 12px}  .toolbar{padding:10px 14px;gap:10px}
   .model-field{flex:1 1 100%}
+  .reasoning-field{flex:1 1 100%}
   #messages{padding:18px 14px;gap:12px}
   .composer{padding:11px 14px calc(11px + env(safe-area-inset-bottom,0px))}
 }
@@ -555,7 +557,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.40</span>
+      <span class="version-badge">v1.1.41</span>
     </span>
   </div>
   <div class="session-bar">
@@ -577,6 +579,12 @@ button.delete:hover{background:var(--danger-hover)}
   <div class="model-field">
     <label for="model">Model</label>
     <select id="model" aria-label="OpenRouter model"><option>Loading models…</option></select>
+  </div>
+  <div class="reasoning-field">
+    <label for="reasoning-effort">Reasoning</label>
+    <select id="reasoning-effort" aria-label="Reasoning effort" title="Only applied when supported by the selected model" disabled>
+      <option value="default">Model default</option>
+    </select>
   </div>
 </div>
 
@@ -613,6 +621,7 @@ const baseUrl = new URL('./', location.href);
 const endpoint = (path) => new URL('api/agent/' + path, baseUrl).toString();
 const messagesEl = document.getElementById('messages');
 const modelEl = document.getElementById('model');
+const reasoningEl = document.getElementById('reasoning-effort');
 const sessionEl = document.getElementById('session');
 const newSessionButton = document.getElementById('new-session');
 const deleteSessionButton = document.getElementById('delete-session');
@@ -636,6 +645,16 @@ let conversation = [];
 let uploadedFiles = []; // {path, name, type}
 let availableModels = [];
 let selectedModelId = null;
+let selectedReasoningEffort = 'default';
+const REASONING_OPTIONS = [
+    { value: 'none', label: 'None' },
+    { value: 'minimal', label: 'Minimal' },
+    { value: 'low', label: 'Low' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' },
+    { value: 'xhigh', label: 'Extra high' },
+    { value: 'max', label: 'Max' }
+];
 let busy = false;
 let autoApprove = false;
 let promptQueue = [];
@@ -842,6 +861,7 @@ function setBusy(value) {
     newSessionButton.disabled = value;
     deleteSessionButton.disabled = value;
     modelEl.disabled = value;
+    updateReasoningUi();
     sessionEl.disabled = value;
     document.getElementById('upload').disabled = value;
     // The prompt box stays open while the agent works so the next instruction can be queued.
@@ -1005,6 +1025,16 @@ function rememberModel(id) {
         body: JSON.stringify({ model: id || '' })
     }).catch(() => { });
 }
+function rememberReasoningEffort(value) {
+    selectedReasoningEffort = value || 'default';
+    remoteSettings.reasoningEffort = selectedReasoningEffort;
+    try { localStorage.setItem('ha-agent-reasoning-effort', selectedReasoningEffort); } catch { }
+    fetch(endpoint('settings'), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reasoningEffort: selectedReasoningEffort })
+    }).catch(() => { });
+}
 function renderSessionSelect() {
     sessionEl.replaceChildren();
     const ordered = Object.values(sessions).sort((a, b) => b.updatedAt - a.updatedAt);
@@ -1129,6 +1159,33 @@ function applyModel(id) {
     selectedModelId = id || null;
     modelEl.value = id || '';
     localStorage.setItem('ha-agent-model', id || '');
+    updateReasoningUi();
+}
+function updateReasoningUi() {
+    const model = availableModels.find((item) => item.id === selectedModelId);
+    const supported = Boolean(model?.supportsReasoningEffort);
+    const offered = Array.isArray(model?.reasoningEfforts) && model.reasoningEfforts.length
+        ? REASONING_OPTIONS.filter((option) => model.reasoningEfforts.includes(option.value))
+        : REASONING_OPTIONS;
+    reasoningEl.replaceChildren();
+    const defaultOption = document.createElement('option');
+    defaultOption.value = 'default';
+    defaultOption.textContent = supported ? 'Model default' : 'Not supported — model default';
+    reasoningEl.append(defaultOption);
+    if (supported) {
+        for (const option of offered) {
+            const element = document.createElement('option');
+            element.value = option.value;
+            element.textContent = option.label;
+            reasoningEl.append(element);
+        }
+    }
+    const selectedIsSupported = supported && offered.some((option) => option.value === selectedReasoningEffort);
+    reasoningEl.value = selectedIsSupported ? selectedReasoningEffort : 'default';
+    reasoningEl.disabled = !supported || busy;
+    reasoningEl.title = supported
+        ? 'Higher effort can increase response time and token use. The model may offer only some levels.'
+        : 'The selected model does not advertise reasoning-effort support; its default will be used.';
 }
 async function loadModels() {
     try {
@@ -1141,6 +1198,7 @@ async function loadModels() {
             sendButton.disabled = true;
             promptEl.disabled = true;
             modelEl.disabled = true;
+            reasoningEl.disabled = true;
             sessionEl.disabled = true;
             newSessionButton.disabled = true;
             deleteSessionButton.disabled = true;
@@ -1151,6 +1209,11 @@ async function loadModels() {
         if (!response.ok) throw new Error(data.error || 'Could not load OpenRouter models');
         const models = Array.isArray(data.models) ? data.models : [];
         if (!models.length) throw new Error('OpenRouter returned no models with tool support');
+        let localReasoning = 'default';
+        try { localReasoning = localStorage.getItem('ha-agent-reasoning-effort') || 'default'; } catch { }
+        const validEfforts = ['default', ...REASONING_OPTIONS.map((option) => option.value)];
+        const storedEffort = remoteSettings.reasoningEffort || localReasoning;
+        selectedReasoningEffort = validEfforts.includes(storedEffort) ? storedEffort : 'default';
         modelEl.disabled = false;
         availableModels = models;
         modelEl.replaceChildren();
@@ -1279,6 +1342,7 @@ async function maybeCompact() {
     try {
         const data = await postJson(endpoint('compact'), {
             model: selectedModelId,
+            reasoningEffort: selectedReasoningEffort,
             messages: conversation.slice(0, cut)
         }, CHAT_TIMEOUT_MS);
         const summary = String(data.summary || '').trim();
@@ -1329,6 +1393,7 @@ async function runAgent() {
         await maybeCompact();
         const data = await postJson(endpoint('chat'), {
             model: selectedModelId,
+            reasoningEffort: selectedReasoningEffort,
             messages: conversation
         }, CHAT_TIMEOUT_MS);
         if (data.usage) {
@@ -1576,8 +1641,13 @@ promptEl.addEventListener('keydown', (event) => {
 });
 modelEl.addEventListener('change', () => {
     selectedModelId = modelEl.value || null;
+    updateReasoningUi();
     rememberModel(selectedModelId);
     updateSession();
+});
+reasoningEl.addEventListener('change', () => {
+    rememberReasoningEffort(reasoningEl.value || 'default');
+    updateReasoningUi();
 });
 sessionEl.addEventListener('change', () => switchSession(sessionEl.value));
 newSessionButton.addEventListener('click', newSession);
