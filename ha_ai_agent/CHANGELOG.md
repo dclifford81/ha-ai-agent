@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.39
+
+- Use portable curl retry flags and log the Home Assistant CLI version/architecture during builds.
+
 ## 1.1.38
 
 - Pin the Home Assistant CLI release and retry transient asset-download failures during image builds.

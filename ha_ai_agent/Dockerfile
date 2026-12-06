@@ -23,7 +23,8 @@ RUN set -eu; \
         aarch64|arm64) HA_ARCH=aarch64 ;; \
         *) echo "Unsupported architecture: $ADDON_ARCH" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL --retry 3 --retry-delay 2 --retry-connrefused \
+    echo "Downloading Home Assistant CLI ${HA_CLI_VERSION} for ${HA_ARCH}"; \
+    curl -fsSL --retry 3 --retry-delay 2 \
         -o /usr/bin/ha \
         "https://github.com/home-assistant/cli/releases/download/${HA_CLI_VERSION}/ha_${HA_ARCH}"; \
     test -s /usr/bin/ha; \
