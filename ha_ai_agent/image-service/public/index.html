@@ -541,7 +541,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.30</span>
+      <span class="version-badge">v1.1.31</span>
     </span>
   </div>
   <div class="session-bar">
@@ -782,12 +782,23 @@ function setBusy(value) {
     sendButton.textContent = value ? 'Queue' : 'Send';
     renderQueue();
 }
-async function postJson(url, body) {
-    const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-    });
+async function postJson(url, body, timeoutMs = 0) {
+    let response;
+    try {
+        response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {})
+        });
+    } catch (error) {
+        // A timeout has to say so. Without this the interface sits on "working" for as long
+        // as the server keeps retrying, with nothing to explain it.
+        if (error.name === 'TimeoutError' || error.name === 'AbortError') {
+            throw new Error('This took too long and was stopped. Nothing was changed - try again, or pick a faster model.');
+        }
+        throw error;
+    }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || ('Request failed (' + response.status + ')'));
     return data;
@@ -1124,7 +1135,7 @@ async function executeTool(call) {
             approved,
             conversation_id: currentSessionId,
             approval_token: needsApproval ? call.approval_token : undefined
-        });
+        }, TOOL_TIMEOUT_MS);
     } catch (error) {
         return { ok: false, error: error.message };
     }
@@ -1146,6 +1157,10 @@ const ERROR_STREAK_LIMIT = 5;
 const COMPACT_AT_MESSAGES = 60;
 const COMPACT_AT_CHARS = 120000;
 const COMPACT_KEEP_TURNS = 8;
+// A little longer than the server's own deadline, so its explanation wins the race rather
+// than a generic client-side timeout.
+const CHAT_TIMEOUT_MS = 200000;
+const TOOL_TIMEOUT_MS = 60000;
 
 function callIntent(call) {
     try { return String(JSON.parse(call.function?.arguments || '{}').intent || '').trim(); }
@@ -1165,7 +1180,7 @@ async function maybeCompact() {
         const data = await postJson(endpoint('compact'), {
             model: selectedModelId,
             messages: conversation.slice(0, cut)
-        });
+        }, CHAT_TIMEOUT_MS);
         const summary = String(data.summary || '').trim();
         if (!summary) return false;
         const kept = conversation.slice(cut);
@@ -1213,7 +1228,7 @@ async function runAgent() {
         const data = await postJson(endpoint('chat'), {
             model: selectedModelId,
             messages: conversation
-        });
+        }, CHAT_TIMEOUT_MS);
         if (data.usage) {
             turnCost += Number(data.usage.cost) || 0;
             turnTokens += Number(data.usage.total_tokens) || 0;

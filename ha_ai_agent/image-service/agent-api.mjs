@@ -822,6 +822,10 @@ function isRecommended(modelId) {
 // backoff turns a lost turn into a slower one.
 const RETRY_STATUSES = [429, 500, 502, 503, 504];
 const RETRY_DELAYS_MS = [1500, 4000, 9000];
+const REQUEST_TIMEOUT_MS = 120000;
+// The whole retry loop has to fit inside this. Without it, four 120-second attempts plus
+// backoff could hold the browser on "working" for over eight minutes with nothing to show.
+const TOTAL_DEADLINE_MS = 180000;
 
 // Used by /api/agent/compact to replace old turns with a brief.
 const COMPACT_PROMPT = [
@@ -842,15 +846,32 @@ function payloadError(payload) {
 }
 
 async function chatCompletion(body) {
+    const started = Date.now();
     let status = 0;
     let message = 'OpenRouter request failed';
+    let timedOut = false;
     for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
-        const response = await fetch(API_ROOT + '/chat/completions', {
-            method: 'POST',
-            headers: { Authorization: 'Bearer ' + API_KEY, 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-            signal: AbortSignal.timeout(120000)
-        });
+        const remaining = TOTAL_DEADLINE_MS - (Date.now() - started);
+        if (remaining < 5000) {
+            timedOut = true;
+            break;
+        }
+        let response;
+        try {
+            response = await fetch(API_ROOT + '/chat/completions', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer ' + API_KEY, 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+                signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remaining))
+            });
+        } catch (error) {
+            if (error.name !== 'TimeoutError' && error.name !== 'AbortError') throw error;
+            status = 504;
+            message = 'OpenRouter did not answer within ' + Math.round(Math.min(REQUEST_TIMEOUT_MS, remaining) / 1000) + ' seconds';
+            if (attempt === RETRY_DELAYS_MS.length) { timedOut = true; break; }
+            await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+            continue;
+        }
         const payload = await response.json().catch(() => ({}));
         // OpenRouter answers 200 with an error object for provider-side failures and for a
         // request that outgrew the model's context. Treating that as success is how a real
@@ -864,6 +885,10 @@ async function chatCompletion(body) {
         const hopeless = /context|too many tokens|maximum.{0,12}token|reduce the length/i.test(message);
         if (hopeless || !RETRY_STATUSES.includes(status) || attempt === RETRY_DELAYS_MS.length) break;
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+    }
+    if (timedOut) {
+        message = message + ' — gave up after ' + Math.round(TOTAL_DEADLINE_MS / 1000) + ' seconds. Nothing was changed; try again or pick a faster model.';
+        status = 504;
     }
     return { ok: false, status, message };
 }
