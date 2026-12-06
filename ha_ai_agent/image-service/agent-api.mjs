@@ -165,7 +165,7 @@ const BASE_TOOL_DEFINITIONS = [
                         items: {
                             type: 'object',
                             properties: {
-                                content: { type: 'string', description: 'What the step is' },
+                                content: { type: 'string', description: 'What the step is, written in English' },
                                 status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] }
                             },
                             required: ['content', 'status']
@@ -191,7 +191,7 @@ function withIntent(definition) {
                 properties: {
                     intent: {
                         type: 'string',
-                        description: "One short sentence, in the user's language, saying why you are making this call. Shown to the user."
+                        description: 'One short sentence in English explaining why you are making this call. Shown to the user.'
                     },
                     ...(parameters.properties || {})
                 }
@@ -229,6 +229,7 @@ async function buildToolDefinitions() {
 const SYSTEM_PROMPT = [
     'You are the Home Assistant configuration assistant in a custom Home Assistant add-on.',
     'Help the user understand, inspect, and improve their Home Assistant setup.',
+    'Always communicate with the user in English, including visible progress updates, todo items, tool-call intent sentences, explanations and final replies, regardless of the language used in the request. Keep proper names, entity IDs and quoted source text unchanged.',
     'Tools named mcp_* come from connected Home Assistant MCP servers. When any are available, prefer them for work that touches Home Assistant entities, automations, scripts, scenes, helpers or dashboards: they change Home Assistant through its own API and validate as they go, which is safer and more reliable than editing YAML by hand.',
     'Use list_files and read_file to inspect /config, and write_file plus check_ha_config when a change genuinely belongs in a file.',
     'Inspect before you edit, but never repeat a call you have already made with the same arguments - the answer will not change. Do not list a directory you have already listed.',
@@ -279,6 +280,7 @@ function systemPrompt() {
     if (custom) parts.push('Additional rules set by the user, which take priority over anything above: ' + custom);
     const facts = loadFacts();
     if (facts) parts.push('Facts already recorded about this Home Assistant. Trust these over re-deriving them: ' + facts);
+    parts.push('Language requirement: All user-visible assistant messages, progress/status updates, todo text and tool-call intent must be written in English.');
     return parts.join(' ');
 }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.42
+
+- Keep Hestia's user-visible replies and progress updates in English.
+
 ## 1.1.41
 
 - Add a per-user reasoning-effort control, respecting each model's advertised effort support.
