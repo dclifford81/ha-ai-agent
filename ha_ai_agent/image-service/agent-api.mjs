@@ -858,6 +858,22 @@ function payloadError(payload) {
     return (error.code ? '(' + error.code + ') ' : '') + String(error.message || JSON.stringify(error));
 }
 
+function completionReplyError(payload) {
+    const choice = Array.isArray(payload?.choices) ? payload.choices[0] : null;
+    if (!choice || typeof choice !== 'object') return 'the response carried no choices';
+    const message = choice.message;
+    if (!message || typeof message !== 'object') return 'the response carried no assistant message';
+
+    const hasText = typeof message.content === 'string' && message.content.trim().length > 0;
+    const hasToolCalls = Array.isArray(message.tool_calls) && message.tool_calls.length > 0;
+    if (hasText || hasToolCalls) return '';
+
+    const finish = typeof choice.finish_reason === 'string' ? choice.finish_reason : '';
+    return finish
+        ? 'the model returned an empty message (finish_reason "' + finish + '")'
+        : 'the response carried an empty assistant message';
+}
+
 // Free models are rate limited and go down often, so a request is tried against the chosen
 // model and then against other free tool-capable models. A model that has just failed is put
 // on a short cooldown, so the next request goes straight to one that is working instead of
@@ -929,12 +945,13 @@ async function chatCompletion(body, models) {
                 continue;
             }
             const payload = await response.json().catch(() => ({}));
-            // OpenRouter answers 200 with an error object for provider-side failures. Treating
-            // that as success is how a real reason used to become "no assistant message".
+            // OpenRouter can return HTTP 200 with an error object or an unusable completion.
+            // Treat either as a failed attempt so cooldown, retry and model fallback can run.
             const failure = payloadError(payload);
-            if (response.ok && !failure) return { ok: true, payload, model, tried, attempts: tried.length + 1 };
+            const replyFailure = response.ok && !failure ? completionReplyError(payload) : '';
+            if (response.ok && !failure && !replyFailure) return { ok: true, payload, model, tried, attempts: tried.length + 1 };
             status = response.ok ? 502 : response.status;
-            message = failure || message;
+            message = failure || replyFailure || message;
             tried.push(model);
             if (isHopelessFailure(message) || !isTransientFailure(status)) {
                 return { ok: false, status, message, tried, model };

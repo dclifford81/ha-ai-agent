@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.36
+
+- Retry unusable OpenRouter completions and automatically fall back to another supported model.
+
 ## 1.0.0
 
 - Initial standalone release with a custom OpenRouter agent and selectable models.
