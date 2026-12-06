@@ -831,6 +831,16 @@ const COMPACT_PROMPT = [
     'Write terse notes, not prose. No preamble.'
 ].join(' ');
 
+// Pulls the reason out of an OpenRouter response, whether it arrived as an HTTP error or as
+// a 200 carrying an error object.
+function payloadError(payload) {
+    if (!payload || typeof payload !== 'object') return 'OpenRouter returned an unreadable response';
+    if (!payload.error) return '';
+    const error = payload.error;
+    if (typeof error === 'string') return error;
+    return (error.code ? '(' + error.code + ') ' : '') + String(error.message || JSON.stringify(error));
+}
+
 async function chatCompletion(body) {
     let status = 0;
     let message = 'OpenRouter request failed';
@@ -842,10 +852,17 @@ async function chatCompletion(body) {
             signal: AbortSignal.timeout(120000)
         });
         const payload = await response.json().catch(() => ({}));
-        if (response.ok) return { ok: true, payload, attempts: attempt + 1 };
-        status = response.status;
-        message = payload.error?.message || message;
-        if (!RETRY_STATUSES.includes(response.status) || attempt === RETRY_DELAYS_MS.length) break;
+        // OpenRouter answers 200 with an error object for provider-side failures and for a
+        // request that outgrew the model's context. Treating that as success is how a real
+        // reason used to be replaced by "no assistant message".
+        const failure = payloadError(payload);
+        if (response.ok && !failure) return { ok: true, payload, attempts: attempt + 1 };
+        status = response.ok ? 502 : response.status;
+        message = failure || message;
+        // A conversation that is too long cannot be fixed by waiting, so do not spend the
+        // three backoff delays on it.
+        const hopeless = /context|too many tokens|maximum.{0,12}token|reduce the length/i.test(message);
+        if (hopeless || !RETRY_STATUSES.includes(status) || attempt === RETRY_DELAYS_MS.length) break;
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
     }
     return { ok: false, status, message };
@@ -1064,7 +1081,12 @@ function register(app) {
             }
             const payload = result.payload;
             const message = payload.choices?.[0]?.message;
-            if (!message) return res.status(502).json({ error: 'OpenRouter returned no assistant message' });
+            if (!message) {
+                const finish = payload.choices?.[0]?.finish_reason;
+                const reason = payloadError(payload) ||
+                    (finish ? 'the model stopped with finish_reason "' + finish + '"' : 'the response carried no choices');
+                return res.status(502).json({ error: 'No reply from the model - ' + reason });
+            }
 
             const assistant = {
                 role: 'assistant',
