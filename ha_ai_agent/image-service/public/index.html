@@ -541,7 +541,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.31</span>
+      <span class="version-badge">v1.1.32</span>
     </span>
   </div>
   <div class="session-bar">
@@ -1222,6 +1222,7 @@ async function runAgent() {
     let turnCost = 0;
     let turnTokens = 0;
     let lastAnswer = null;
+    let fallbackNoted = false;
     try {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         await maybeCompact();
@@ -1232,6 +1233,11 @@ async function runAgent() {
         if (data.usage) {
             turnCost += Number(data.usage.cost) || 0;
             turnTokens += Number(data.usage.total_tokens) || 0;
+        }
+        // Say so once if a different model answered, rather than letting it pass unnoticed.
+        if (data.fallbackUsed && data.model && !fallbackNoted) {
+            fallbackNoted = true;
+            showMessage('system', 'The chosen model was not answering, so this came from ' + data.model + ' instead.');
         }
         const assistant = data.message;
         conversation.push(assistant);

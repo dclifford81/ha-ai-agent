@@ -845,52 +845,101 @@ function payloadError(payload) {
     return (error.code ? '(' + error.code + ') ' : '') + String(error.message || JSON.stringify(error));
 }
 
-async function chatCompletion(body) {
-    const started = Date.now();
+// Free models are rate limited and go down often, so a request is tried against the chosen
+// model and then against other free tool-capable models. A model that has just failed is put
+// on a short cooldown, so the next request goes straight to one that is working instead of
+// queuing behind a dead one.
+const MODEL_COOLDOWN_MS = 90000;
+const modelCooldown = new Map();
+const MAX_MODELS_PER_REQUEST = 3;
+const GIVE_UP_MS = 5000;
+
+function coolDown(model) {
+    modelCooldown.set(model, Date.now() + MODEL_COOLDOWN_MS);
+}
+function isCoolingDown(model) {
+    return (modelCooldown.get(model) || 0) > Date.now();
+}
+// Transient means another model might do better. A bad request or an over-long conversation
+// will fail the same way everywhere, so those stop immediately.
+function isTransientFailure(status) {
+    return status === 429 || (status >= 500 && status <= 504);
+}
+function isHopelessFailure(message) {
+    return /context|too many tokens|maximum.{0,12}token|reduce the length/i.test(message);
+}
+
+// The chosen model first, then free models that have held up, skipping any cooling down.
+async function modelCandidates(preferred) {
+    const list = [];
+    if (!isCoolingDown(preferred)) list.push(preferred);
+    try {
+        for (const model of await getModels()) {
+            const free = (Number(model.promptPrice) || 0) + (Number(model.completionPrice) || 0) === 0;
+            if (!free || !model.recommended || isCoolingDown(model.id) || list.includes(model.id)) continue;
+            list.push(model.id);
+        }
+    } catch { /* no model list: fall back to whatever was asked for */ }
+    if (!list.length) list.push(preferred);
+    return list.slice(0, MAX_MODELS_PER_REQUEST);
+}
+
+// `models` is the candidate list, or a single model id. Two passes: every candidate once,
+// then once more after a pause, in case the whole free tier was briefly busy.
+async function chatCompletion(body, models) {
+    const list = Array.isArray(models) ? models : [models];
+    const deadline = Date.now() + TOTAL_DEADLINE_MS;
+    const tried = [];
     let status = 0;
     let message = 'OpenRouter request failed';
-    let timedOut = false;
-    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
-        const remaining = TOTAL_DEADLINE_MS - (Date.now() - started);
-        if (remaining < 5000) {
-            timedOut = true;
-            break;
+    let gaveUp = false;
+
+    for (let pass = 0; pass < 2; pass++) {
+        for (const model of list) {
+            const remaining = deadline - Date.now();
+            if (remaining < GIVE_UP_MS) { gaveUp = true; break; }
+            const budget = Math.min(REQUEST_TIMEOUT_MS, remaining);
+            let response;
+            try {
+                response = await fetch(API_ROOT + '/chat/completions', {
+                    method: 'POST',
+                    headers: { Authorization: 'Bearer ' + API_KEY, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ...body, model }),
+                    signal: AbortSignal.timeout(budget)
+                });
+            } catch (error) {
+                if (error.name !== 'TimeoutError' && error.name !== 'AbortError') throw error;
+                status = 504;
+                message = 'no answer within ' + Math.round(budget / 1000) + ' seconds';
+                tried.push(model);
+                coolDown(model);
+                continue;
+            }
+            const payload = await response.json().catch(() => ({}));
+            // OpenRouter answers 200 with an error object for provider-side failures. Treating
+            // that as success is how a real reason used to become "no assistant message".
+            const failure = payloadError(payload);
+            if (response.ok && !failure) return { ok: true, payload, model, tried, attempts: tried.length + 1 };
+            status = response.ok ? 502 : response.status;
+            message = failure || message;
+            tried.push(model);
+            if (isHopelessFailure(message) || !isTransientFailure(status)) {
+                return { ok: false, status, message, tried, model };
+            }
+            coolDown(model);
         }
-        let response;
-        try {
-            response = await fetch(API_ROOT + '/chat/completions', {
-                method: 'POST',
-                headers: { Authorization: 'Bearer ' + API_KEY, 'Content-Type': 'application/json' },
-                body: JSON.stringify(body),
-                signal: AbortSignal.timeout(Math.min(REQUEST_TIMEOUT_MS, remaining))
-            });
-        } catch (error) {
-            if (error.name !== 'TimeoutError' && error.name !== 'AbortError') throw error;
-            status = 504;
-            message = 'OpenRouter did not answer within ' + Math.round(Math.min(REQUEST_TIMEOUT_MS, remaining) / 1000) + ' seconds';
-            if (attempt === RETRY_DELAYS_MS.length) { timedOut = true; break; }
-            await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
-            continue;
-        }
-        const payload = await response.json().catch(() => ({}));
-        // OpenRouter answers 200 with an error object for provider-side failures and for a
-        // request that outgrew the model's context. Treating that as success is how a real
-        // reason used to be replaced by "no assistant message".
-        const failure = payloadError(payload);
-        if (response.ok && !failure) return { ok: true, payload, attempts: attempt + 1 };
-        status = response.ok ? 502 : response.status;
-        message = failure || message;
-        // A conversation that is too long cannot be fixed by waiting, so do not spend the
-        // three backoff delays on it.
-        const hopeless = /context|too many tokens|maximum.{0,12}token|reduce the length/i.test(message);
-        if (hopeless || !RETRY_STATUSES.includes(status) || attempt === RETRY_DELAYS_MS.length) break;
-        await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+        if (gaveUp) break;
+        const wait = RETRY_DELAYS_MS[Math.min(pass, RETRY_DELAYS_MS.length - 1)];
+        if (deadline - Date.now() > wait + GIVE_UP_MS) await new Promise((resolve) => setTimeout(resolve, wait));
+        else gaveUp = true;
     }
-    if (timedOut) {
-        message = message + ' — gave up after ' + Math.round(TOTAL_DEADLINE_MS / 1000) + ' seconds. Nothing was changed; try again or pick a faster model.';
-        status = 504;
+
+    if (gaveUp) {
+        message = message + ' — gave up after ' + Math.round(TOTAL_DEADLINE_MS / 1000) +
+            ' seconds. Nothing was changed; try again shortly.';
+        status = status || 504;
     }
-    return { ok: false, status, message };
+    return { ok: false, status, message, tried };
 }
 
 function commandEnvironment(includeSupervisorToken = false) {
@@ -1089,20 +1138,16 @@ function register(app) {
         catch (error) { return res.status(400).json({ error: error.message }); }
 
         try {
+            const candidates = await modelCandidates(model);
             const result = await chatCompletion({
-                model,
                 messages: [{ role: 'system', content: systemPrompt() }, ...messages],
                 tools: await buildToolDefinitions(),
                 tool_choice: 'auto'
-            });
+            }, candidates);
             if (!result.ok) {
-                if (result.status === 429) {
-                    return res.status(429).json({
-                        error: result.message + ' — retried ' + RETRY_DELAYS_MS.length +
-                            ' times. Free models are rate limited; wait a few seconds, or pick another recommended model.'
-                    });
-                }
-                return res.status(502).json({ error: result.message });
+                const distinct = [...new Set(result.tried || [])];
+                const alsoTried = distinct.length > 1 ? ' (tried ' + distinct.join(', ') + ')' : '';
+                return res.status(result.status === 429 ? 429 : 502).json({ error: result.message + alsoTried });
             }
             const payload = result.payload;
             const message = payload.choices?.[0]?.message;
@@ -1133,7 +1178,10 @@ function register(app) {
                 finishReason: payload.choices?.[0]?.finish_reason || '',
                 // OpenRouter always includes usage, cost included, so the client can price a
                 // whole turn without guessing from token counts.
-                usage: payload.usage || null
+                usage: payload.usage || null,
+                // Which model actually answered, so a fallback is visible rather than silent.
+                model: result.model,
+                fallbackUsed: result.model !== model
             });
         } catch (error) {
             res.status(502).json({ error: error.name === 'TimeoutError' ? 'OpenRouter request timed out' : error.message });
@@ -1155,13 +1203,12 @@ function register(app) {
         if (!messages.length) return res.json({ summary: '' });
         try {
             const result = await chatCompletion({
-                model,
                 messages: [
                     { role: 'system', content: COMPACT_PROMPT },
                     ...messages,
                     { role: 'user', content: 'Write the brief now, as terse notes.' }
                 ]
-            });
+            }, model);
             if (!result.ok) return res.status(502).json({ error: result.message });
             res.json({ summary: String(result.payload.choices?.[0]?.message?.content || '').trim() });
         } catch (error) {

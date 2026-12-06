@@ -82,7 +82,9 @@ Paid models are listed too and are usually better. If the free models keep loopi
 
 Because free models are both weaker and rate limited, the app carries some of the load itself:
 
-- **Retries transient failures.** A 429 or 5xx is retried up to three times with backoff (1.5s, 4s, 9s). A 400, which means the request itself is wrong, is not retried.
+- **Falls back to another free model.** A request is tried against the chosen model, then against other free tool-capable models, up to three. A model that just failed goes on a 90-second cooldown, so the next request goes straight to one that is working. The chat says so when this happens, so a fallback is never silent. Paid models are never used as a fallback - the cost stays at zero.
+- **Knows which failures are worth retrying.** A 429 or 5xx is transient, so another model may well do better. A 400, a bad request, or a conversation that has outgrown the model's context fails the same way everywhere, so those stop at once rather than burning the other candidates.
+- **Bounds the whole thing.** The server gives up after three minutes and the browser after 200 seconds, so a hanging provider cannot leave the interface on "Working" indefinitely.
 - **Truncates and dedupes tool results**, so an MCP server that re-sends the same 80 KB reference on every call does not crowd out the actual task.
 - **Refuses to replay a failed call.** An identical tool call that has already failed twice is not run again; the model is told why instead.
 - **Stops a stuck turn.** Five rounds in a row where every tool call failed ends the turn with an explanation rather than burning the budget.
