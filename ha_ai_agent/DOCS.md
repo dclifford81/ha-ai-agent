@@ -64,6 +64,17 @@ Only models that advertise tool calling are listed, because a model that cannot 
 
 The model dropdown marks the ones that hold up at multi-step tool use with a star. New chats default to a starred free model. Free models that are not starred still work, and the hint under the dropdown says so; if one starts looping or ignoring instructions, switch to a starred model.
 
+The list is split into a **Free** group and a **Paid** group, each sorted alphabetically, and every model shows its price beside its name:
+
+```
+[Free (12)]
+  ★ NVIDIA Nemotron 3 Ultra — free — nvidia/nemotron-3-ultra-550b-a55b:free
+[Paid (350)]
+  GPT-6 Luna — $0.10/$0.50 per M — openai/gpt-6-luna
+```
+
+OpenRouter quotes prices per token, which is unreadable in a list, so they are shown per million here: the first figure is input, the second output. Unchecking **Free** or **Paid** above the picker hides that whole group, heading included.
+
 Current starred free models (matched by family, since OpenRouter retires free ids often):
 
 | Model | Why |

@@ -555,7 +555,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.33</span>
+      <span class="version-badge">v1.1.34</span>
     </span>
   </div>
   <div class="session-bar">
@@ -1085,6 +1085,18 @@ function updateSession() {
 function isFreeModel(model) {
     return ((Number(model.promptPrice) || 0) + (Number(model.completionPrice) || 0)) === 0;
 }
+// OpenRouter quotes per token; per million is what a person can actually read.
+function perMillion(value) {
+    const n = (Number(value) || 0) * 1e6;
+    if (!n) return '$0';
+    if (n >= 1) return '$' + n.toFixed(2).replace(/\.00$/, '');
+    if (n >= 0.01) return '$' + n.toFixed(2);
+    return '$' + n.toFixed(3);
+}
+function costLabel(model) {
+    if (isFreeModel(model)) return 'free';
+    return perMillion(model.promptPrice) + '/' + perMillion(model.completionPrice) + ' per M';
+}
 // The model a chat with no model of its own starts on. Tool use is the whole point of this
 // app, so prefer a free model that has been reliable at multi-step tool calling over one
 // that merely happens to accept images. The server marks which ones qualify.
@@ -1137,17 +1149,28 @@ async function loadModels() {
         modelEl.disabled = false;
         availableModels = models;
         modelEl.replaceChildren();
+        // Two groups, each alphabetical, with the price beside every model. OpenRouter prices
+        // are per token, which is unreadable in a list, so they are shown per million.
+        const free = [];
+        const paid = [];
         for (const model of models) {
-            const totalPrice = (Number(model.promptPrice) || 0) + (Number(model.completionPrice) || 0);
-            const isFree = totalPrice === 0;
-            const typeTag = isFree ? 'free' : 'paid';
-            const priceLabel = isFree ? 'free' : '$' + (Number(model.promptPrice) || 0).toFixed(4) + ' prompt / $' + (Number(model.completionPrice) || 0).toFixed(4) + ' completion';
-            const label = (model.recommended ? '★ ' : '') + model.name + ' — ' + model.id + ' (' + typeTag + ')' + (model.supportsImage ? ' 👁' : '');
-            const option = document.createElement('option');
-            option.value = model.id;
-            option.textContent = label;
-            option.dataset.type = isFree ? 'free' : 'paid';
-            modelEl.append(option);
+            const total = (Number(model.promptPrice) || 0) + (Number(model.completionPrice) || 0);
+            (total === 0 ? free : paid).push(model);
+        }
+        for (const group of [{ label: 'Free', type: 'free', list: free }, { label: 'Paid', type: 'paid', list: paid }]) {
+            if (!group.list.length) continue;
+            group.list.sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id), undefined, { sensitivity: 'base' }));
+            const optgroup = document.createElement('optgroup');
+            optgroup.label = group.label + ' (' + group.list.length + ')';
+            for (const model of group.list) {
+                const option = document.createElement('option');
+                option.value = model.id;
+                option.textContent = (model.recommended ? '★ ' : '') + (model.name || model.id) +
+                    ' — ' + costLabel(model) + ' — ' + model.id + (model.supportsImage ? ' 👁' : '');
+                option.dataset.type = group.type;
+                optgroup.append(option);
+            }
+            modelEl.append(optgroup);
         }
         const sess = sessions[currentSessionId];
         // This chat's own model first, then the choice saved against the user, then whatever
@@ -1180,6 +1203,10 @@ function filterModels() {
         const typeMatch = (opt.dataset.type === 'free' && freeChecked) || (opt.dataset.type === 'paid' && paidChecked);
         opt.style.display = typeMatch ? '' : 'none';
         if (typeMatch) visibleCount++;
+    }
+    // Hiding every option in a group would otherwise leave a bare heading behind.
+    for (const group of modelEl.querySelectorAll('optgroup')) {
+        group.style.display = Array.from(group.children).some((opt) => opt.style.display !== 'none') ? '' : 'none';
     }
     modelEl.disabled = visibleCount === 0;
 }
