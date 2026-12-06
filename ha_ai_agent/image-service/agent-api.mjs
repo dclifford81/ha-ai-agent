@@ -1081,7 +1081,13 @@ function register(app) {
                 pendingApprovals.set(approvalToken, { name, args, expires: Date.now() + 5 * 60 * 1000 });
                 call.approval_token = approvalToken;
             }
-            res.json({ message: assistant, finishReason: payload.choices?.[0]?.finish_reason || '' });
+            res.json({
+                message: assistant,
+                finishReason: payload.choices?.[0]?.finish_reason || '',
+                // OpenRouter always includes usage, cost included, so the client can price a
+                // whole turn without guessing from token counts.
+                usage: payload.usage || null
+            });
         } catch (error) {
             res.status(502).json({ error: error.name === 'TimeoutError' ? 'OpenRouter request timed out' : error.message });
         }

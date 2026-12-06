@@ -321,13 +321,16 @@ button.delete:hover{background:var(--danger-hover)}
 /* Sits in the bubble's own corner rather than floating over the text, so a short message
    never ends up with a button on top of it. */
 .copy-btn{
-  display:block;margin:8px 0 0 auto;
+  display:block;margin:0 0 0 auto;
   font-size:11px;font-weight:600;letter-spacing:.01em;
   padding:2px 9px;border-radius:6px;
   background:var(--surface-3);border:1px solid var(--border-2);
   color:var(--text-3);cursor:pointer;
   opacity:0;transition:opacity .15s ease,color .15s ease,border-color .15s ease;
 }
+/* Cost on the left, copy on the right, sharing one line under the message. */
+.bubble-foot{display:flex;align-items:center;gap:10px;margin-top:8px}
+.cost{font-size:11px;color:var(--text-3);white-space:nowrap}
 .bubble:hover .copy-btn,.copy-btn:focus-visible{opacity:1}
 @media (hover:none){.copy-btn{opacity:.7}}
 .copy-btn.copied{color:var(--ok-fg);border-color:var(--ok-bd);opacity:1}
@@ -538,7 +541,7 @@ button.delete:hover{background:var(--danger-hover)}
     </span>
     <span class="brand-text">
       <h1>Hestia</h1>
-      <span class="version-badge">v1.1.28</span>
+      <span class="version-badge">v1.1.29</span>
     </span>
   </div>
   <div class="session-bar">
@@ -694,9 +697,30 @@ function showMessage(role, text) {
     const pre = document.createElement('pre');
     pre.textContent = body;
     bubble.append(pre);
-    if ((role === 'user' || role === 'assistant') && body.trim()) bubble.append(copyButton(body));
+    if ((role === 'user' || role === 'assistant') && body.trim()) {
+        const foot = document.createElement('div');
+        foot.className = 'bubble-foot';
+        foot.append(copyButton(body));
+        bubble.append(foot);
+    }
     messagesEl.append(bubble);
     messagesEl.scrollTop = messagesEl.scrollHeight;
+    return bubble;
+}
+// What the turn cost, straight from OpenRouter's usage accounting.
+function showCost(bubble, cost, tokens) {
+    let foot = bubble.querySelector('.bubble-foot');
+    if (!foot) {
+        foot = document.createElement('div');
+        foot.className = 'bubble-foot';
+        bubble.append(foot);
+    }
+    const line = document.createElement('span');
+    line.className = 'cost';
+    line.textContent = cost > 0
+        ? '$' + cost.toFixed(4) + ' · ' + tokens.toLocaleString() + ' tokens'
+        : 'free · ' + tokens.toLocaleString() + ' tokens';
+    foot.prepend(line);
 }
 function showToolResult(name, result, intent) {
     // Todos get their own card; a JSON dump of a checklist is unreadable.
@@ -1179,15 +1203,24 @@ async function runAgent() {
     const seen = new Set();
     const failures = new Map();
     let errorStreak = 0;
+    // Priced from OpenRouter's own usage accounting, summed over every round of the turn.
+    let turnCost = 0;
+    let turnTokens = 0;
+    let lastAnswer = null;
+    try {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
         await maybeCompact();
         const data = await postJson(endpoint('chat'), {
             model: selectedModelId,
             messages: conversation
         });
+        if (data.usage) {
+            turnCost += Number(data.usage.cost) || 0;
+            turnTokens += Number(data.usage.total_tokens) || 0;
+        }
         const assistant = data.message;
         conversation.push(assistant);
-        if (assistant.content) showMessage('assistant', assistant.content);
+        if (assistant.content) lastAnswer = showMessage('assistant', assistant.content);
         const calls = Array.isArray(assistant.tool_calls) ? assistant.tool_calls : [];
         if (!calls.length) return;
 
@@ -1244,6 +1277,9 @@ async function runAgent() {
     }
     showMessage('system', 'Stopped after ' + MAX_TOOL_ROUNDS +
         ' tool rounds without a final answer. The work so far is above - send a follow-up to continue.');
+    } finally {
+        if (lastAnswer && (turnCost > 0 || turnTokens > 0)) showCost(lastAnswer, turnCost, turnTokens);
+    }
 }
 async function sendMessage() {
     const text = promptEl.value.trim();
@@ -1311,7 +1347,7 @@ async function refreshCredits() {
         if (!response.ok) return setCredits('');
         if (data.credits && data.credits.remaining !== null && data.credits.remaining !== undefined) {
             const left = Number(data.credits.remaining);
-            return setCredits('OpenRouter: ' + money(left) + ' left of ' + money(data.credits.total), left < 1);
+            return setCredits('OpenRouter: ' + money(left) + ' left', left < 1);
         }
         if (data.key) {
             const limit = data.key.limit === null || data.key.limit === undefined ? '' : ' of ' + money(data.key.limit);

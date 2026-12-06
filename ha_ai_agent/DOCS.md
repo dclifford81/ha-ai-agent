@@ -255,12 +255,25 @@ OpenRouter splits this across two endpoints, and which one answers depends on yo
 Hestia tries `/credits` first and falls back automatically, so you get the best answer your key allows:
 
 ```
-OpenRouter: $4.87 left of $10.00
+OpenRouter: $8.11 left
 OpenRouter: $2.31 used on this key
 OpenRouter: $2.31 used on this key of $5.00
 ```
 
 Under a dollar it turns amber. If neither endpoint answers, the line is hidden rather than showing a misleading zero. To see the true account balance, create a management key in OpenRouter and use it as `openrouter_api_key` - but note a management key can create and delete keys, so only do that if you are comfortable with it sitting on the Home Assistant box.
+
+### What each answer cost
+
+Under every reply Hestia shows what that turn cost, and how many tokens it used:
+
+```
+$0.0512 · 41,280 tokens
+free · 5,120 tokens
+```
+
+The figure comes from OpenRouter's own usage accounting (`usage.cost` on each response) rather than being calculated from token counts here, so it is what was actually charged. A turn with tool calls is several requests, and the cost is the sum of all of them - which is why a task that takes twenty rounds shows a larger figure than a one-line question.
+
+The line is added when the turn ends, including when it stops early, and only to the reply it belongs to.
 
 ## Prompt queueing
 
